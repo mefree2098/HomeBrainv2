@@ -51,12 +51,12 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^9.11.4",
     "mqtt": "^5.15.2",
-    "node-forge": "^1.4.3",
+    "node-forge": "^1.4.4",
     "openai": "^7.8.0",
     "q": "file:vendor/q-native-compat/q-1.5.2.tgz",
     "serialport": "^13.0.0",
     "tough-cookie": "^6.0.1",
-    "ws": "^8.21.0",
+    "ws": "^8.23.1",
     "yazl": "^3.3.1",
     "zigbee-herdsman": "^10.9.1",
     "zigbee-herdsman-converters": "^26.103.0",
@@ -65,7 +65,7 @@
   },
   "overrides": {
     "brace-expansion": "5.0.12",
-    "minimatch": "11.0.1",
+    "minimatch": "11.0.10",
     "q": "$q",
     "home-controller": {
       "serialport": "13.0.0",
