@@ -43,6 +43,7 @@ A USB serial monitor can reset the board when opened or closed. Open any require
 
 ### API contract
 
+- Admin `GET /api/sensor-nodes/firmware/releases/:releaseId/image` downloads the exact catalog image for USB recovery. Verify its SHA-256 against the release manifest before flashing.
 - Admin `GET/POST /api/sensor-nodes/firmware/releases`: list manifests or upload a raw `application/octet-stream` image. Optional `X-Firmware-Notes` header (2,000 characters max).
 - Admin `GET /api/sensor-nodes/:nodeId/firmware`: installed/latest version, OTA support and current job.
 - Admin `POST /api/sensor-nodes/:nodeId/firmware` with `{ "releaseId": "…" }`: queue an update, including for sleeping/offline nodes. Old firmware returns a bootstrap-required error.

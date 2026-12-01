@@ -106,6 +106,15 @@ function createSensorNodeRouter(sensorNodeService = require('../services/sensorN
     } catch (error) { return sendError(res, error, 'Failed to list firmware releases.'); }
   });
 
+  router.get('/firmware/releases/:releaseId/image', admin, async (req, res) => {
+    try {
+      const release = await firmwareService.getUsbImage(req.params.releaseId);
+      res.attachment('homebrain-sensor.bin');
+      res.set('X-Content-SHA256', release.sha256);
+      return res.type('application/octet-stream').send(release.image);
+    } catch (error) { return sendError(res, error, 'Failed to download published firmware.'); }
+  });
+
   router.post('/firmware/releases', admin,
     express.raw({ type: 'application/octet-stream', limit: 0x1D0000 }), async (req, res) => {
       try {
