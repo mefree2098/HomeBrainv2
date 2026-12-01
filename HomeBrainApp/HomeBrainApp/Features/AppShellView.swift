@@ -92,6 +92,17 @@ final class DeviceFocusState: ObservableObject {
     }
 }
 
+// Transient foreground changes cancel SwiftUI tasks. Start optional polling only
+// after the foreground has settled; user-initiated actions remain immediate.
+func waitForActiveDashboard() async -> Bool {
+    do {
+        try await Task.sleep(for: .milliseconds(200))
+        return !Task.isCancelled
+    } catch {
+        return false
+    }
+}
+
 struct AppShellView: View {
     let previewMode: Bool
 
@@ -488,7 +499,7 @@ struct AppShellView: View {
             }
         }
         .task(id: overflowNeedsSystemStatusMenu ? systemStatusRefresh : nil) {
-            guard overflowNeedsSystemStatusMenu, systemStatusRefresh != nil else { return }
+            guard overflowNeedsSystemStatusMenu, systemStatusRefresh != nil, await waitForActiveDashboard() else { return }
             await refreshHeaderSummary()
         }
         .task(id: systemStatusRefresh) {
@@ -497,7 +508,7 @@ struct AppShellView: View {
                 resourceStripLoading = false
                 resourceStripRefreshing = false
             } else if session.isAuthenticated {
-                guard scenePhase == .active else { return }
+                guard scenePhase == .active, await waitForActiveDashboard() else { return }
                 await runResourceStripLoop()
             } else {
                 resourceStripMetrics = Self.defaultResourceStripMetrics()
@@ -510,7 +521,7 @@ struct AppShellView: View {
                 notificationTray.clear()
                 return
             }
-            guard scenePhase == .active else { return }
+            guard scenePhase == .active, await waitForActiveDashboard() else { return }
             notificationTray.bind(sessionStore: session)
             await runNotificationTrayLoop()
         }

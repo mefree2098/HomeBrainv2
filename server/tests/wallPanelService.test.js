@@ -453,7 +453,7 @@ test('getPanelState builds swipeable mode payloads for the firmware', async (t) 
   const originalFetchDashboardWeather = weatherService.fetchDashboardWeather;
 
   const thermostat = {
-    _id: 'thermo-1',
+    _id: '0123456789abcdef01234569',
     name: 'Main Thermostat',
     type: 'thermostat',
     room: 'Hallway',
@@ -508,7 +508,7 @@ test('getPanelState builds swipeable mode payloads for the firmware', async (t) 
       },
       modeOrder: ['thermostat', 'room', 'home', 'media', 'quiet'],
       thermostat: {
-        deviceId: 'thermo-1',
+        deviceId: thermostat._id,
         bedtimeSceneId: 'scene-bedtime'
       },
       roomControl: {
@@ -548,10 +548,10 @@ test('getPanelState builds swipeable mode payloads for the firmware', async (t) 
   let deviceReads = 0;
   Device.find = async (filter, projection, options) => {
     deviceReads++;
-    assert.deepEqual(filter, { $or: [{ room: 'Bedroom' }, { _id: { $in: [bedroomLight._id, frontDoorLock._id] } }] });
+    assert.deepEqual(filter, { $or: [{ room: 'Bedroom' }, { _id: { $in: [thermostat._id, bedroomLight._id, frontDoorLock._id] } }] });
     assert.match(projection, /-properties\.smartThingsStatus/);
     assert.deepEqual(options, { sort: { name: 1 } });
-    return [bedroomLight, bedroomSpeaker, frontDoorLock];
+    return [thermostat, bedroomLight, bedroomSpeaker, frontDoorLock];
   };
   Scene.find = async () => sceneDocs;
   securityAlarmService.getAlarmStatus = async () => ({
@@ -568,7 +568,7 @@ test('getPanelState builds swipeable mode payloads for the firmware', async (t) 
       { id: '0123456789abcdef01234568', name: 'Front Door', isLocked: true }
     ]
   });
-  deviceService.getDeviceById = async (id) => (id === 'thermo-1' ? thermostat : null);
+  deviceService.getDeviceById = () => assert.fail('poll issued a second device lookup');
   let finishHarmony;
   let mediaReads = 0;
   harmonyService.getHubSnapshot = (ip, options) => {

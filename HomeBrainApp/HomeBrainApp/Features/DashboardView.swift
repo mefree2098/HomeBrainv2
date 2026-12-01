@@ -1436,6 +1436,7 @@ struct DashboardView: View {
         .task(id: dashboardWeatherRefreshTaskKey) {
             guard !previewMode, scenePhase == .active, !visibleWeatherWidgets.isEmpty else { return }
 
+            guard await waitForActiveDashboard() else { return }
             await refreshVisibleWeatherWidgets(force: true, forceTempestSync: false)
 
             while !Task.isCancelled {
@@ -1450,6 +1451,7 @@ struct DashboardView: View {
         }
         .task(id: dashboardDeviceStreamTaskKey) {
             guard !previewMode, scenePhase == .active, session.accessToken != nil else { return }
+            guard await waitForActiveDashboard() else { return }
             await listenForDashboardDeviceUpdates()
         }
         .task(id: dashboardDeviceFallbackRefreshTaskKey) {
@@ -2173,7 +2175,7 @@ struct DashboardView: View {
             return "custom:\(widget.settings.weatherLocationQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")"
         case .auto:
             if let coordinate = locationManager.coordinate {
-                return String(format: "auto:%.4f:%.4f", coordinate.latitude, coordinate.longitude)
+                return String(format: "auto:%.2f:%.2f", coordinate.latitude, coordinate.longitude)
             }
             if let error = locationManager.errorMessage, !error.isEmpty {
                 return "auto:error:\(error)"
@@ -2303,10 +2305,12 @@ struct DashboardView: View {
                 throw APIError.parsingFailed
             }
 
+            try Task.checkCancellation()
             weatherByWidgetID[widget.id] = snapshot
             weatherErrorsByWidgetID[widget.id] = nil
             weatherRequestKeyByWidgetID[widget.id] = taskKey
         } catch {
+            guard !Task.isCancelled, !isExpectedCancellation(error) else { return }
             weatherErrorsByWidgetID[widget.id] = error.localizedDescription
         }
     }
@@ -4310,7 +4314,7 @@ struct DashboardView: View {
             }
         }
         .task(id: weatherTaskKey(for: widget)) {
-            await loadWeather(for: widget)
+            if previewMode { await loadWeather(for: widget) }
         }
     }
 

@@ -984,10 +984,10 @@ async function ensurePanelAccess(panelId, credentials = {}) {
   return panel;
 }
 
-async function resolveThermostatDevice(settings, roomDevices = []) {
+async function resolveThermostatDevice(settings, roomDevices, devices) {
   const explicitDeviceId = toId(settings?.thermostat?.deviceId);
   if (explicitDeviceId) {
-    return deviceService.getDeviceById(explicitDeviceId);
+    return devices.find(device => toId(device._id) === explicitDeviceId) || null;
   }
 
   const roomThermostat = roomDevices.find((device) => trimString(device?.type).toLowerCase() === 'thermostat');
@@ -998,10 +998,10 @@ async function resolveThermostatDevice(settings, roomDevices = []) {
   return Device.findOne({ type: 'thermostat' });
 }
 
-async function resolveSensorDevice(settings, roomDevices = []) {
+function resolveSensorDevice(settings, roomDevices, devices) {
   const explicitSensorId = toId(settings?.thermostat?.sensorDeviceId);
   if (explicitSensorId) {
-    return deviceService.getDeviceById(explicitSensorId);
+    return devices.find(device => toId(device._id) === explicitSensorId) || null;
   }
 
   return roomDevices.find((device) => trimString(device?.type).toLowerCase() === 'sensor') || null;
@@ -3788,6 +3788,8 @@ class WallPanelService {
     });
     const panel = normalizePanelDocument(panelDoc);
     const configuredIds = uniqueIds([
+      panel.settings.thermostat?.deviceId,
+      panel.settings.thermostat?.sensorDeviceId,
       panel?.settings?.roomControl?.lightDeviceId,
       ...(Array.isArray(panel?.settings?.roomControl?.favoriteDeviceIds)
         ? panel.settings.roomControl.favoriteDeviceIds
@@ -3814,8 +3816,8 @@ class WallPanelService {
     const liveRoomDevices = liveDevices.filter(device => roomIds.has(toId(device._id)));
 
     const [thermostatDevice, sensorDevice, room, media, quiet] = await Promise.all([
-      resolveThermostatDevice(panel.settings, liveRoomDevices).catch(() => null),
-      resolveSensorDevice(panel.settings, liveRoomDevices).catch(() => null),
+      resolveThermostatDevice(panel.settings, liveRoomDevices, liveDevices).catch(() => null),
+      resolveSensorDevice(panel.settings, liveRoomDevices, liveDevices),
       buildRoomMode(panel, liveRoomDevices, liveDevices),
       buildMediaMode(panel, this.getPanelMedia(trimString(panel.settings.harmony?.hubIp))),
       buildQuietMode(panel)

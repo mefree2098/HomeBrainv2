@@ -21,6 +21,7 @@ const DEFAULT_WEATHER_TEMPEST_STALE_AFTER_MS = 15 * 60 * 1000;
 const DEFAULT_WEATHER_GOVEE_SYNC_COOLDOWN_MS = 60 * 1000;
 const DEFAULT_WEATHER_GOVEE_STALE_AFTER_MS = 5 * 60 * 1000;
 const DEFAULT_WEATHER_MODULE_TELEMETRY_TIMEOUT_MS = 1500;
+const DASHBOARD_AIR_QUALITY_WAIT_MS = 1500;
 const MAX_WEATHER_CHART_HOURS = 24 * 14;
 const MAX_WEATHER_HISTORY_POINTS = 720;
 const COMPACT_WEATHER_HISTORY_POINTS = 240;
@@ -546,7 +547,7 @@ async function refreshTempestForWeatherIfNeeded(tempestStation, options = {}) {
     return {
       refreshed: true,
       result,
-      tempestStation: await getWeatherTempestSnapshot()
+      tempestStation: (await getWeatherTempestSnapshot()) || tempestStation
     };
   } catch (error) {
     console.warn(`WeatherService: Tempest refresh failed before weather fetch: ${error.message}`);
@@ -603,11 +604,8 @@ function buildIndoorClimateSource(indoorAirSnapshot, preference) {
   });
 }
 
-async function buildClimateSourceMetadata({ tempestStation, indoorAirSnapshot } = {}) {
-  const [outdoorPreference, indoorPreference] = await Promise.all([
-    getClimateCapabilityPreference('outdoor_climate'),
-    getClimateCapabilityPreference('indoor_climate')
-  ]);
+async function buildClimateSourceMetadata({ tempestStation, indoorAirSnapshot, indoorPreference }) {
+  const outdoorPreference = await getClimateCapabilityPreference('outdoor_climate');
   const tempestStationId = tempestStation?.stationId ?? tempestStation?.id ?? tempestStation?.deviceId ?? '';
 
   const outdoorClimate = buildClimateSourceDescriptor({
@@ -646,6 +644,7 @@ async function hydratePersistentWeatherCacheEntry(cache, kind, key, ttlMs) {
     expiresAt: updatedAt > 0 ? updatedAt + ttlMs : 0,
     updatedAt
   };
+  if (cache.has(key)) return cache.get(key);
   cache.set(key, hydratedEntry);
   return hydratedEntry;
 }
@@ -690,16 +689,21 @@ async function readThroughWeatherCache(cache, { kind, key, recoveryKeys = [], tt
     return value;
   };
 
+  // A recent provider observation can serve the dashboard while one refresh runs.
+  // A cold location or a snapshot beyond the fallback limit still waits for the provider.
+  const refresh = readThroughCache(cache, key, ttlMs, wrappedLoader, { staleIfErrorMs });
+  if (cached?.value !== undefined && cached.updatedAt > 0 && now - cached.updatedAt <= staleIfErrorMs) {
+    void refresh.catch(() => {});
+    return cached.value;
+  }
   try {
-    return await readThroughCache(cache, key, ttlMs, wrappedLoader, {
-      staleIfErrorMs
-    });
+    return await refresh;
   } catch (error) {
     const persistedFallback = await loadPersistentWeatherFallback(kind, [key, ...recoveryKeys], staleIfErrorMs);
     if (persistedFallback) {
       cache.set(key, {
         value: persistedFallback.value,
-        expiresAt: Date.now() + ttlMs,
+        expiresAt: Math.min(Date.now() + ttlMs, persistedFallback.updatedAt + staleIfErrorMs),
         updatedAt: persistedFallback.updatedAt
       });
       return persistedFallback.value;
@@ -738,7 +742,7 @@ async function readThroughCache(cache, key, ttlMs, loader, options = {}) {
         if (updatedAt > 0 && (now - updatedAt) <= staleIfErrorMs) {
           cache.set(key, {
             value: cached.value,
-            expiresAt: now + ttlMs,
+            expiresAt: Math.min(now + ttlMs, updatedAt + staleIfErrorMs),
             updatedAt
           });
           return cached.value;
@@ -1136,7 +1140,7 @@ async function buildDashboardWeatherPayload(location, options = {}) {
 
   const [forecastResponse, airQualityResponse] = await Promise.all([
     forecastPromise,
-    airQualityPromise
+    withTimeout(airQualityPromise, DASHBOARD_AIR_QUALITY_WAIT_MS)
   ]);
 
   let moduleTelemetry = null;
@@ -1150,7 +1154,7 @@ async function buildDashboardWeatherPayload(location, options = {}) {
       : createTempestFallbackWeatherPayload(location, tempestStation),
     tempestStation
   );
-  const climateSources = await buildClimateSourceMetadata({ tempestStation, indoorAirSnapshot });
+  const climateSources = await buildClimateSourceMetadata({ tempestStation, indoorAirSnapshot, indoorPreference: options.indoorPreference });
 
   return {
     ...weatherPayload,
@@ -1192,10 +1196,11 @@ async function fetchDashboardWeather(options = {}) {
   const forceIndoorAirSync = parseBooleanFlag(options.forceIndoorAirSync);
   const includeModuleTelemetry = parseBooleanFlag(options.includeModuleTelemetry);
   const refreshIndoorAir = parseBooleanFlag(options.refreshIndoorAir);
-  let tempestStation = await getWeatherTempestSnapshot();
-  const refreshResult = await refreshTempestForWeatherIfNeeded(tempestStation, options);
-  tempestStation = refreshResult.tempestStation || tempestStation;
-  const indoorPreference = await getClimateCapabilityPreference('indoor_climate');
+  const [refreshResult, indoorPreference] = await Promise.all([
+    getWeatherTempestSnapshot().then(station => refreshTempestForWeatherIfNeeded(station, options)),
+    getClimateCapabilityPreference('indoor_climate')
+  ]);
+  const tempestStation = refreshResult.tempestStation;
   let indoorAirSnapshot = await getWeatherIndoorAirSnapshot(indoorPreference);
   const indoorAirRefreshResult = (forceIndoorAirSync || refreshIndoorAir)
     ? await refreshIndoorAirForWeatherIfNeeded(indoorAirSnapshot, { ...options, indoorPreference })
@@ -1208,12 +1213,12 @@ async function fetchDashboardWeather(options = {}) {
   }
 
   const payload = forceTempestSync || forceIndoorAirSync
-    ? await buildDashboardWeatherPayload(location, { tempestStation, indoorAirSnapshot, includeModuleTelemetry })
+    ? await buildDashboardWeatherPayload(location, { tempestStation, indoorAirSnapshot, indoorPreference, includeModuleTelemetry })
     : await readThroughCache(
     dashboardWeatherCache,
     dashboardCacheKey,
     DASHBOARD_WEATHER_CACHE_TTL_MS,
-    () => buildDashboardWeatherPayload(location, { tempestStation, indoorAirSnapshot, includeModuleTelemetry })
+    () => buildDashboardWeatherPayload(location, { tempestStation, indoorAirSnapshot, indoorPreference, includeModuleTelemetry })
   );
   // Indoor readings and source selections update independently of the forecast cache.
   const indoorClimate = buildIndoorClimateSource(indoorAirSnapshot, indoorPreference);
@@ -1292,6 +1297,9 @@ module.exports = {
   pickUsCityStateResult,
   resolveWeatherHistoryPointLimit,
   resolveWeatherDashboardRequestOptions,
+  __waitForWeatherRefreshesForTests: () => Promise.allSettled(
+    [...forecastCache.values(), ...airQualityCache.values()].map(entry => entry.promise).filter(Boolean)
+  ),
   __resetWeatherCachesForTests: () => {
     forecastCache.clear();
     airQualityCache.clear();

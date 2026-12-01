@@ -1089,24 +1089,6 @@ class AlexaProjectionService {
     };
   }
 
-  async loadEntity(entityType, entityId, context = null) {
-    const resolvedContext = context || await this.loadContext();
-    const key = toObjectIdString(entityId);
-
-    switch (entityType) {
-      case 'device':
-        return resolvedContext.devicesById.get(key) || null;
-      case 'device_group':
-        return resolvedContext.groupsById.get(key) || null;
-      case 'scene':
-        return resolvedContext.scenesById.get(key) || null;
-      case 'workflow':
-        return resolvedContext.workflowsById.get(key) || null;
-      default:
-        return null;
-    }
-  }
-
   buildRecordForExposure(exposure, context) {
     const entity = this.loadEntitySync(exposure.entityType, exposure.entityId, context);
     const enabled = exposure.enabled !== false;
@@ -1251,6 +1233,25 @@ class AlexaProjectionService {
       throw new Error('Invalid Alexa endpoint ID');
     }
 
+    // A device's state and validation use only its exposure and its own telemetry.
+    if (parsed.entityType === 'device' && /^[a-f0-9]{24}$/i.test(parsed.entityId)) {
+      const [registration, exposure, stored] = await Promise.all([
+        this.ensureBrokerRegistration(),
+        AlexaExposure.findOne({ entityType: 'device', entityId: parsed.entityId }).lean(),
+        Device.findById(parsed.entityId).lean()
+      ]);
+      if (parsed.hubId !== registration.hubId) throw new Error('Endpoint hub ID does not match this HomeBrain hub');
+      if (!exposure) throw new Error('Alexa exposure not found for endpoint');
+      let device = stored;
+      if (device && (await deviceService.refreshStaleHarmonyDevices([device])).refreshed) {
+        device = await Device.findById(parsed.entityId).lean();
+      }
+      return this.buildRecordForExposure(exposure, {
+        hubId: registration.hubId,
+        devicesById: new Map([[parsed.entityId, device]])
+      });
+    }
+
     const context = await this.loadContext();
     if (parsed.hubId !== context.hubId) {
       throw new Error('Endpoint hub ID does not match this HomeBrain hub');
@@ -1283,7 +1284,7 @@ class AlexaProjectionService {
 
   async upsertExposure(entityType, entityId, updates = {}) {
     const context = await this.loadContext();
-    const entity = await this.loadEntity(entityType, entityId, context);
+    const entity = this.loadEntitySync(entityType, entityId, context);
     if (!entity) {
       throw new Error(`Unable to find ${entityType} ${entityId}`);
     }

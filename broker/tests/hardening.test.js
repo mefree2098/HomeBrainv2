@@ -144,6 +144,29 @@ async function createLinkedGrant(store, options = {}) {
   return { account, grant: acceptedGrant };
 }
 
+test('concurrent token reads avoid repeated writes and still observe expiry and revocation', async () => {
+  const store = createMemoryStore();
+  const { account } = await createLinkedGrant(store);
+  const { accessToken } = await store.issueTokens({ brokerAccountId: account.brokerAccountId });
+  const record = Object.values(store.state.accessTokens).find(token => token.tokenHash ===
+    require('node:crypto').createHash('sha256').update(accessToken).digest('hex'));
+  record.lastUsedAt = new Date(Date.now() - 120_000).toISOString();
+  let writes = 0;
+  store.persist = async () => { writes++; };
+
+  const results = await Promise.all(Array.from({ length: 12 }, () => store.resolveAccessToken(accessToken)));
+  assert.equal(writes, 1);
+  results[0].accountLink.status = 'changed';
+  assert.equal((await store.resolveAccessToken(accessToken)).accountLink.status, 'linked');
+  const current = store.state.accessTokens[record.tokenHash];
+  const expiresAt = current.expiresAt;
+  current.expiresAt = new Date(Date.now() - 1).toISOString();
+  await assert.rejects(store.resolveAccessToken(accessToken), /expired/);
+  current.expiresAt = expiresAt;
+  await store.revokeAccessToken(accessToken);
+  await assert.rejects(store.resolveAccessToken(accessToken), /revoked|expired/);
+});
+
 test('startup reconciliation pushes broker-authoritative account status back to every hub', async (t) => {
   let received = null;
   const hub = await listen(http.createServer((req, res) => {
