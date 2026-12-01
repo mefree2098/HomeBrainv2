@@ -20,12 +20,16 @@ test('dependency installation uses background priority and split-volume scratch 
   assert.equal(local.env.TMPDIR, undefined);
   const stat = fsp.stat.bind(fsp);
   t.mock.method(fsp, 'stat', file => file === os.homedir() ? Promise.resolve({ dev: -1 }) : stat(file));
+  let npmCache = path.join(os.homedir(), '.npm');
+  t.mock.method(service, 'runCommand', async () => ({ stdout: npmCache }));
   const split = await service.getDependencyInstallOptions();
   assert.equal(split.background, true);
   assert.equal(split.env.TMPDIR, path.join(dataDir, 'install-tmp'));
   assert.ok((await stat(split.env.TMPDIR)).isDirectory());
   if (!process.env.npm_config_cache && !process.env.NPM_CONFIG_CACHE) {
     assert.equal(split.env.npm_config_cache, path.join(dataDir, 'npm-cache'));
+    npmCache = '/custom/npm-cache';
+    assert.equal((await service.getDependencyInstallOptions()).env.npm_config_cache, undefined);
   }
 });
 

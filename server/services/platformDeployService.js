@@ -1906,7 +1906,10 @@ class PlatformDeployService {
     const [appVolume, homeVolume] = await Promise.all([fsp.stat(this.dataDir), fsp.stat(os.homedir()).catch(() => null)]);
     if (homeVolume && appVolume.dev !== homeVolume.dev) {
       if (!process.env.npm_config_cache && !process.env.NPM_CONFIG_CACHE) {
-        env.npm_config_cache = path.join(this.dataDir, 'npm-cache');
+        const config = await this.runCommand('node', ['scripts/run-with-modern-node.js', 'npm', 'config', 'get', 'cache']);
+        if (trimStdout(config.stdout) === path.join(os.homedir(), '.npm')) {
+          env.npm_config_cache = path.join(this.dataDir, 'npm-cache');
+        }
       }
       env.TMPDIR = path.join(this.dataDir, 'install-tmp');
       await fsp.mkdir(env.TMPDIR, { recursive: true, mode: 0o700 });
