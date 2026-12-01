@@ -677,6 +677,7 @@ let automationRuntimeServicesStarted = false;
 
 async function initializeDiscoveryService() {
   try {
+    await dbReady;
     const settings = await settingsService.getSettings();
     const shouldEnable = settings?.autoDiscoveryEnabled === true;
 
@@ -736,7 +737,11 @@ async function startAutomationRuntimeServices() {
 void initializeDiscoveryService();
 alexaBridgeService.start();
 void dbReady
-  .then(() => startAutomationRuntimeServices())
+  .then(() => {
+    smartThingsService.startBackgroundTasks();
+    ecobeeService.startBackgroundTasks();
+    return startAutomationRuntimeServices();
+  })
   .catch((error) => {
     console.warn(`Automation runtime services startup skipped: ${error.message}`);
   });
@@ -754,6 +759,7 @@ void dbReady
 // Initialize Whisper Service (local STT)
 (async () => {
   try {
+    await dbReady;
     await whisperService.initialize();
     console.log('Whisper Service initialized successfully');
   } catch (error) {
@@ -775,6 +781,7 @@ void dbReady
 // Initialize MQTT platform bridge
 (async () => {
   try {
+    await dbReady;
     const status = await mqttPlatformService.initialize({
       eventStreamService,
       deviceUpdateEmitter
@@ -788,6 +795,7 @@ void dbReady
 // Prime profile acknowledgment audio in background
 (async () => {
   try {
+    await dbReady;
     await voiceAcknowledgmentService.primeAllProfiles();
     console.log('Voice acknowledgment cache primed');
   } catch (error) {

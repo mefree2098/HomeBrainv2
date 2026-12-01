@@ -215,7 +215,9 @@ class EcobeeService {
     this.deviceStatusSyncInProgress = false;
     this.lastRecordedConnectionState = null;
     this.backgroundTasksEnabled = process.env.ECOBEE_BACKGROUND_TASKS !== 'false' && process.env.NODE_ENV !== 'test';
+  }
 
+  startBackgroundTasks() {
     if (this.backgroundTasksEnabled && this.deviceStatusSyncIntervalMs > 0) {
       this.startDeviceStatusSync();
     }
