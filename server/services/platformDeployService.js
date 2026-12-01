@@ -1899,6 +1899,22 @@ class PlatformDeployService {
     });
   }
 
+  async getDependencyInstallOptions() {
+    const env = {};
+    // Keep npm scratch I/O on the application volume on split-storage hubs.
+    // On single-volume hubs npm continues to reuse its normal package cache.
+    const [appVolume, homeVolume] = await Promise.all([fsp.stat(this.dataDir), fsp.stat(os.homedir()).catch(() => null)]);
+    if (homeVolume && appVolume.dev !== homeVolume.dev) {
+      if (!process.env.npm_config_cache && !process.env.NPM_CONFIG_CACHE) {
+        env.npm_config_cache = path.join(this.dataDir, 'npm-cache');
+      }
+      env.TMPDIR = path.join(this.dataDir, 'install-tmp');
+      await fsp.mkdir(env.TMPDIR, { recursive: true, mode: 0o700 });
+    }
+    env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '2';
+    return { background: true, env };
+  }
+
   async executeJob(jobId) {
     const job = await this.readJob(jobId).catch(() => null);
     if (!job) {
@@ -1998,16 +2014,17 @@ class PlatformDeployService {
         await runCustomStep('Ensure dependency permissions', async () => {
           await this.ensureWritableDependencyArtifacts({ jobId });
         });
-        await runNpmStep('Install root dependencies', ['ci', '--include=dev', '--no-audit', '--no-fund']);
-        await runNpmStep('Install server dependencies', ['ci', '--include=dev', '--include=optional', '--no-audit', '--no-fund', '--prefix', 'server']);
-        await runNpmStep('Install client dependencies', ['ci', '--include=dev', '--no-audit', '--no-fund', '--prefix', 'client']);
-        await runNpmStep('Install broker dependencies', ['ci', '--include=dev', '--no-audit', '--no-fund', '--prefix', 'broker']);
+        const installOptions = await this.getDependencyInstallOptions();
+        await runNpmStep('Install root dependencies', ['ci', '--include=dev', '--no-audit', '--no-fund'], installOptions);
+        await runNpmStep('Install server dependencies', ['ci', '--include=dev', '--include=optional', '--no-audit', '--no-fund', '--prefix', 'server'], installOptions);
+        await runNpmStep('Install client dependencies', ['ci', '--include=dev', '--no-audit', '--no-fund', '--prefix', 'client'], installOptions);
+        await runNpmStep('Install broker dependencies', ['ci', '--include=dev', '--no-audit', '--no-fund', '--prefix', 'broker'], installOptions);
         await runCustomStep('Ensure wake-word Python dependencies', async () => {
           await this.ensureWakeWordPythonDependencies(jobId);
         });
       }
 
-      await runNpmStep('Ensure server native modules', ['run', 'ensure:native', '--prefix', 'server']);
+      await runNpmStep('Ensure server native modules', ['run', 'ensure:native', '--prefix', 'server'], { background: true });
 
       if (job.options.runClientLint) {
         await runNpmStep('Run client lint', ['run', 'lint', '--prefix', 'client', '--', '--max-warnings=0']);
