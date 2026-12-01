@@ -86,6 +86,7 @@ test('rotateToken hashes and stores a new HomeBrain Codex skill token', async (t
 });
 
 test('verifyToken accepts valid tokens and records last use metadata', async (t) => {
+  const writes = t.mock.method(CodexSkillIntegration, 'updateOne', async () => ({ modifiedCount: 1 }));
   const originalGetIntegration = CodexSkillIntegration.getIntegration;
 
   t.after(() => {
@@ -118,6 +119,18 @@ test('verifyToken accepts valid tokens and records last use metadata', async (t)
   assert.ok(integration.lastUsedAt instanceof Date);
   assert.equal(integration.lastUsedIp, '203.0.113.10');
   assert.equal(integration.lastUserAgent, 'Codex/Test');
+  const compare = t.mock.method(bcrypt, 'compare');
+  await codexSkillIntegrationService.verifyToken(rawToken, {
+    headers: { 'x-forwarded-for': '203.0.113.10', 'user-agent': 'Codex/Test' }
+  });
+  assert.equal(compare.mock.callCount(), 0);
+  assert.equal(writes.mock.callCount(), 1);
+  assert.equal(writes.mock.calls[0].arguments[0].tokenHash, integration.tokenHash);
+  integration.enabled = false;
+  await assert.rejects(codexSkillIntegrationService.verifyToken(rawToken), { status: 403 });
+  integration.enabled = true;
+  integration.tokenHash = await bcrypt.hash('rotated', 4);
+  await assert.rejects(codexSkillIntegrationService.verifyToken(rawToken), { status: 401 });
 
   await assert.rejects(
     () => codexSkillIntegrationService.verifyToken('hbcdx_live_wrong_token'),
@@ -130,6 +143,7 @@ test('verifyToken accepts valid tokens and records last use metadata', async (t)
 });
 
 test('resolveAuthenticatedUser returns the bound HomeBrain user', async (t) => {
+  t.mock.method(CodexSkillIntegration, 'updateOne', async () => ({ modifiedCount: 1 }));
   const originalGetIntegration = CodexSkillIntegration.getIntegration;
   const originalUserGet = UserService.get;
 

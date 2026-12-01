@@ -9,6 +9,8 @@ const UserService = require('./userService');
 const { trimTrailingSlashes } = require('../utils/networkSafety');
 
 const CODEX_TOKEN_PREFIX = 'hbcdx_live_';
+const VERIFIED_TOKEN_TTL_MS = 5 * 60_000;
+const LAST_USE_INTERVAL_MS = 60_000;
 const DEFAULT_TOKEN_PLACEHOLDER = '<PASTE_HOMEBRAIN_CODEX_TOKEN>';
 const URL_ENV_VAR = 'HOMEBRAIN_CODEX_URL';
 const TOKEN_ENV_VAR = 'HOMEBRAIN_CODEX_TOKEN';
@@ -116,6 +118,8 @@ printf '  source "%s/codex-env.sh"\\n' "$BUNDLE_DIR"
 
 class CodexSkillIntegrationService {
   constructor() {
+    this.verifierKey = crypto.randomBytes(32);
+    this.verifiedToken = null;
     this.skillDir = SKILL_DIR;
     this.skillPath = SKILL_PATH;
     this.skillOpenAiYamlPath = OPENAI_YAML_PATH;
@@ -311,17 +315,35 @@ class CodexSkillIntegrationService {
       throw error;
     }
 
-    const valid = await bcrypt.compare(token, integration.tokenHash);
-    if (!valid) {
-      const error = new Error('Invalid Codex skill token');
-      error.status = 401;
-      throw error;
+    // Always read the current binding and verifier. A rotation or disable takes effect
+    // on the next request, even while a successful comparison is memoized.
+    const digest = crypto.createHmac('sha256', this.verifierKey).update(token).digest();
+    const cached = this.verifiedToken;
+    if (!cached || cached.hash !== integration.tokenHash || cached.expiresAt <= Date.now()
+        || !crypto.timingSafeEqual(cached.digest, digest)) {
+      if (!await bcrypt.compare(token, integration.tokenHash)) {
+        const error = new Error('Invalid Codex skill token');
+        error.status = 401;
+        throw error;
+      }
+      this.verifiedToken = { hash: integration.tokenHash, digest, expiresAt: Date.now() + VERIFIED_TOKEN_TTL_MS };
     }
 
-    integration.lastUsedAt = new Date();
-    integration.lastUsedIp = resolveRequestIp(req);
-    integration.lastUserAgent = String(req?.headers?.['user-agent'] || '').slice(0, 500);
-    await integration.save();
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - LAST_USE_INTERVAL_MS);
+    const ip = resolveRequestIp(req);
+    const agent = String(req?.headers?.['user-agent'] || '').slice(0, 500);
+    if (!integration.lastUsedAt || integration.lastUsedAt <= cutoff
+        || integration.lastUsedIp !== ip || integration.lastUserAgent !== agent) {
+      const activity = { lastUsedAt: now, lastUsedIp: ip, lastUserAgent: agent };
+      // A delayed activity write must never touch a newly rotated or disabled binding.
+      await CodexSkillIntegration.updateOne({
+        _id: integration._id, enabled: true, tokenHash: integration.tokenHash,
+        $or: [{ lastUsedAt: null }, { lastUsedAt: { $lte: cutoff } }, { lastUsedIp: { $ne: ip } },
+          { lastUserAgent: { $ne: agent } }]
+      }, { $set: activity });
+      Object.assign(integration, activity);
+    }
 
     return integration;
   }
