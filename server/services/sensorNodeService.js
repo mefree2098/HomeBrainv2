@@ -430,7 +430,10 @@ function sensorLanAddress(peer) {
 }
 
 function buildRuntimeConfig(node, serialized = serializeNode(node)) {
-  const lanAddress = serialized.profile === 'presence' && sensorLanAddress(serialized.ipAddress);
+  const frequentWired = (serialized.profile === 'presence' || serialized.profile === 'air-station')
+    && serialized.powerSource === 'wired' && !serialized.settings.deepSleepEnabled
+    && serialized.settings.reportingIntervalSeconds <= 60;
+  const lanAddress = (serialized.profile === 'presence' || frequentWired) && sensorLanAddress(serialized.ipAddress);
   const firmwareUpdate = require('./sensorFirmwareService').firmwareCommand(node);
   return {
     schema: CONFIG_SCHEMA,
@@ -445,9 +448,7 @@ function buildRuntimeConfig(node, serialized = serializeNode(node)) {
     },
     presence_hold_seconds: serialized.settings.presenceHoldSeconds,
     token_version: serialized.deviceTokenVersion,
-    ...(serialized.profile === 'presence' && serialized.powerSource === 'wired' &&
-      !serialized.settings.deepSleepEnabled && serialized.settings.reportingIntervalSeconds <= 60
-      ? { wifi_always_awake: true } : {}),
+    ...(frequentWired ? { wifi_always_awake: true } : {}),
     ...(lanAddress ? { hub_lan_ipv4: lanAddress } : {}),
     ...(firmwareUpdate ? { firmware_update: firmwareUpdate } : {})
   };

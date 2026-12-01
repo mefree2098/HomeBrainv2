@@ -20,7 +20,7 @@ namespace {
 #endif
 
 constexpr uint32_t HTTP_TIMEOUT_MS = 10000;
-// Allow a wired radar to keep sampling through observed 20–40 second WLAN stalls.
+// Keep polling sensors while a wired device waits for a delayed hub acknowledgment.
 constexpr uint32_t WIRED_ACK_TIMEOUT_MS = 45000;
 constexpr uint32_t LAN_RETRY_MS = 300000;
 
@@ -126,6 +126,11 @@ std::unique_ptr<WiFiClient> HomeBrainApi::createHttpClient(bool requireTls) cons
     client.reset(new WiFiClient());
   }
   return client;
+}
+
+bool HomeBrainApi::reuseReadingSession(const RuntimeConfig& runtime) const {
+  const bool wiredAirStation = runtime.profile == Profile::AirStation && wiredWifi_ && !runtime.deepSleepEnabled;
+  return runtime.reportingIntervalSeconds <= 60 && (runtime.profile == Profile::Presence || wiredAirStation);
 }
 
 int HomeBrainApi::request(
@@ -363,7 +368,7 @@ ApiResult HomeBrainApi::publish(
   diagnostics["wake_count"] = wakeCount;
   diagnostics["free_heap_bytes"] = ESP.getFreeHeap();
   diagnostics["ip_address"] = WiFi.localIP().toString();
-  if (runtime.profile == Profile::Presence) {
+  if (runtime.profile == Profile::Presence || runtime.profile == Profile::AirStation) {
     wifi_ps_type_t mode;
     if (esp_wifi_get_ps(&mode) == ESP_OK) diagnostics["wifi_ps"] = static_cast<int>(mode);
     if (lastUploadMs_) {
@@ -377,7 +382,7 @@ ApiResult HomeBrainApi::publish(
   serializeJson(document, requestBody);
   String responseBody;
   const String path = String("/api/sensor-nodes/") + credentials_.nodeId + "/readings";
-  const bool keepAlive = runtime.profile == Profile::Presence && runtime.reportingIntervalSeconds <= 60;
+  const bool keepAlive = reuseReadingSession(runtime);
   const unsigned long uploadStarted = millis();
   lastUploadStatus_ = -1;
   const int statusCode = request("POST", path, requestBody, responseBody, false, keepAlive,
@@ -390,8 +395,7 @@ ApiResult HomeBrainApi::publish(
     return result;
   }
   if (parseConfigResponse(responseBody, runtime)) store_.saveRuntime(runtime);
-  if (!runtime.firmwareUpdate.id.isEmpty() || runtime.profile != Profile::Presence
-      || runtime.reportingIntervalSeconds > 60) session_.reset();
+  if (!runtime.firmwareUpdate.id.isEmpty() || !reuseReadingSession(runtime)) session_.reset();
   return ApiResult::Success;
 }
 

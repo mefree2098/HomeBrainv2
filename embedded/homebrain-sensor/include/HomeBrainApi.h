@@ -36,6 +36,7 @@ class HomeBrainApi {
   );
 
  private:
+  bool reuseReadingSession(const RuntimeConfig& runtime) const;
   int request(
     const String& method,
     const String& path,
