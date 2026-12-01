@@ -140,6 +140,16 @@ class SensorFirmwareService {
     return updated.firmwareUpdate;
   }
 
+  async getUsbImage(releaseId) {
+    if (!/^[a-f0-9]{24}$/i.test(releaseId)) throw fail('Choose a published firmware release.');
+    const release = await this.Release.findById(new Types.ObjectId(releaseId)).select('+image');
+    if (!release?.image) throw fail('Firmware artifact unavailable.', 404);
+    if (release.image.length !== release.size || digest(release.image) !== release.sha256) {
+      throw fail('Stored firmware failed its integrity check.', 500);
+    }
+    return release;
+  }
+
   async download(node, jobId) {
     const job = node.firmwareUpdate;
     if (!job || job.id !== jobId || !ACTIVE.includes(job.phase)) throw fail('This update is no longer available.', 409);

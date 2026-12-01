@@ -199,6 +199,17 @@ test('HTTP flow: publish → queue → device config → authenticated download 
   const published = await send('/firmware/releases', 'POST', admin, image('1.4.0'));
   assert.equal(published.status, 201);
   const { release } = await published.json();
+  const recoveryPath = '/firmware/releases/' + release.id + '/image';
+  assert.equal((await send(recoveryPath, 'GET', sensor)).status, 401);
+  user.isReviewSandbox = true;
+  assert.equal((await send(recoveryPath, 'GET', admin)).status, 403);
+  user.isReviewSandbox = false;
+  const recovery = await send(recoveryPath, 'GET', admin);
+  assert.equal(recovery.status, 200);
+  assert.deepEqual(Buffer.from(await recovery.arrayBuffer()), image('1.4.0'));
+  assert.equal(recovery.headers.get('x-content-sha256'), release.sha256);
+  assert.match(recovery.headers.get('cache-control'), /no-store/);
+  assert.equal((await send('/firmware/releases/invalid/image', 'GET', admin)).status, 400);
   const queued = await send(`/${nodeId}/firmware`, 'POST', admin, { releaseId: release.id });
   assert.equal(queued.status, 202);
   const config = await (await send(`/${nodeId}/config`, 'GET', sensor)).json();
