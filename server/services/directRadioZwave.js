@@ -3,6 +3,8 @@
 // DirectRadioService Zwave methods (mixed onto the prototype). Extracted from
 // directRadioService.js (Phase 5b full decomposition).
 
+const { once } = require('node:events');
+const pendingDiagnosticReadiness = new WeakMap();
 const fsp = require('fs/promises');
 const path = require('path');
 const Device = require('../models/Device');
@@ -1699,6 +1701,19 @@ getZWaveNodeValueDiagnostics(node, options = {}) {
 
 async getZWaveNodeDiagnostics(nodeId, options = {}) {
     await this.start();
+    const driver = this.zwave.driver;
+    // start() opens the port before the controller has finished its interview.
+    // Only the read-only diagnostic waits for the existing driver's node map.
+    if (driver?.ready === false && this.zwave.started && !this.getZWaveControllerNodes({ log: false })) {
+      let ready = pendingDiagnosticReadiness.get(driver);
+      if (!ready) {
+        ready = once(driver, 'driver ready', { signal: AbortSignal.timeout(15_000) })
+          .catch(() => {}) // getZWaveNode below reports the current controller status.
+          .finally(() => pendingDiagnosticReadiness.delete(driver));
+        pendingDiagnosticReadiness.set(driver, ready);
+      }
+      await ready;
+    }
     const { node } = this.getZWaveNode(nodeId);
     this.attachZWaveNodeStatusListeners(node);
     return {

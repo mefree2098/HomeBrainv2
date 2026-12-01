@@ -5,6 +5,7 @@ const https = require('https');
 const net = require('net');
 const path = require('path');
 const tls = require('tls');
+const { isDeepStrictEqual } = require('node:util');
 const { URL, domainToASCII } = require('url');
 
 const axios = require('axios');
@@ -583,7 +584,16 @@ function buildSiteBlock(route, settings) {
     Number(route.upstreamPort) === hub.upstreamPort && route.healthCheckPath === hub.healthCheckPath;
   // The hub has one destination. Ejecting it amplifies a transient stall into
   // an outage on every alias, even after requests can already succeed again.
-  if (!soleHub) {
+  if (soleHub) {
+    // The single local backend briefly releases its port during replacement.
+    // A failed dial sent no request. Only reads may retry after a round trip.
+    lines.push('      lb_try_duration 25s');
+    lines.push('      lb_try_interval 250ms');
+    lines.push('      lb_retry_match method GET HEAD');
+    lines.push('      transport http {');
+    lines.push('        keepalive 2s');
+    lines.push('      }');
+  } else {
     lines.push(`      health_uri ${quoteCaddy(normalizePath(route.healthCheckPath || '/', '/'))}`);
   }
   if (route.useUpstreamHostHeader) {
@@ -1226,8 +1236,20 @@ class ReverseProxyService {
     };
   }
 
-  async applyConfig(actor = 'system') {
+  async applyConfig(actor = 'system', { skipUnchanged = false } = {}) {
     const settings = await this.getSettings();
+    if (skipUnchanged && settings.lastApplyStatus === 'success') {
+      const desired = await this.buildDesiredConfig(settings);
+      if (desired.hash === settings.lastAppliedConfigHash) {
+        const [adapted, live] = await Promise.all([
+          caddyAdminService.adaptCaddyfile(desired.caddyfile, settings),
+          caddyAdminService.getConfig(settings)
+        ]);
+        if (isDeepStrictEqual(adapted.result ?? adapted, live)) {
+          return { success: true, appliedAt: settings.lastAppliedAt, appliedRoutes: desired.routes.map(route => route.hostname) };
+        }
+      }
+    }
     const routes = await ReverseProxyRoute.find().sort({ hostname: 1 });
 
     for (const route of routes) {

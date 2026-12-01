@@ -407,6 +407,12 @@ class WhisperService {
       await config.save();
     }
 
+    if (!config.autoStart && config.serviceStatus !== 'installing') {
+      // Importing the speech and CUDA libraries can allocate hundreds of MiB.
+      // Verify a stopped installation when it is queried or used.
+      this.dependencyCheckDeferred = true;
+      return;
+    }
     const installed = await this._detectDependencies();
     if (config.serviceStatus === 'installing') {
       config.serviceStatus = installed ? 'stopped' : 'error';
@@ -956,7 +962,17 @@ class WhisperService {
     return { success: finalInstalled, message: `faster-whisper installed ${finalInstalled ? 'successfully' : 'with issues'}${suffix}` };
   }
 
+  async checkDeferredDependencies() {
+    if (this.dependencyCheckDeferred && !this.dependencyCheckPromise) {
+      this.dependencyCheckPromise = this._detectDependencies().then(() => {
+        this.dependencyCheckDeferred = false;
+      }).finally(() => { this.dependencyCheckPromise = null; });
+    }
+    await this.dependencyCheckPromise;
+  }
+
   async _ensureInstalled() {
+    await this.checkDeferredDependencies();
     let config = await this._getConfig();
     const requiresCudaBuildSync = this._isJetson() && this._hasCudaSupport();
     const requestedWithCudnn = this._requestedWithCudnn();
@@ -1144,6 +1160,7 @@ class WhisperService {
   }
 
   async getStatus() {
+    await this.checkDeferredDependencies();
     const config = await this._getConfig();
     const runtimeStatus = await (this.runtime ? this.runtime.status() : { running: false });
     return {

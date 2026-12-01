@@ -1,5 +1,6 @@
 const crypto = require('crypto');
-const { isDeepStrictEqual } = require('node:util');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const axios = require('axios');
 const AlexaLinkedAccount = require('../models/AlexaLinkedAccount');
 const ReverseProxyRoute = require('../models/ReverseProxyRoute');
@@ -363,6 +364,10 @@ function reportedValues(state) {
   };
 }
 
+function fingerprint(value) {
+  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
 class AlexaBridgeService {
   constructor(options = {}) {
     this.started = false;
@@ -374,6 +379,8 @@ class AlexaBridgeService {
     this.pendingDeviceUpdateIds = new Set();
     this.reportedDeviceValues = new Map();
     this.reportedPairing = null;
+    this.restartStatePath = options.restartStatePath || path.join(__dirname, '../data/alexa-restart-state.json');
+    this.stopping = false;
     this.deviceUpdateSyncTimer = null;
     this.deviceUpdateSyncPromise = null;
     this.deviceUpdateRetryMs = 0;
@@ -1895,7 +1902,8 @@ class AlexaBridgeService {
 
   scheduleDeviceUpdateSync() {
     if (
-      this.deviceUpdateSyncTimer
+      this.stopping
+      || this.deviceUpdateSyncTimer
       || this.deviceUpdateSyncPromise
       || this.pendingDeviceUpdateIds.size === 0
     ) {
@@ -1949,7 +1957,8 @@ class AlexaBridgeService {
       return;
     }
 
-    const pairing = JSON.stringify([registration.hubId, registration.brokerBaseUrl, registration.relayTokenHash]);
+    await this.restartStateRead;
+    const pairing = fingerprint([registration.hubId, registration.brokerBaseUrl, registration.relayTokenHash]);
     if (pairing !== this.reportedPairing) {
       this.reportedDeviceValues.clear();
       this.reportedPairing = pairing;
@@ -1967,8 +1976,8 @@ class AlexaBridgeService {
           && endpoint.cookie.groupDeviceIds.some(id => changedIds.has(String(id)));
       if (!affected) continue;
       const state = stateFromEndpoint(endpoint);
-      const values = reportedValues(state);
-      if (!isDeepStrictEqual(this.reportedDeviceValues.get(endpoint.endpointId), values)) {
+      const values = fingerprint(reportedValues(state));
+      if (this.reportedDeviceValues.get(endpoint.endpointId) !== values) {
         states.push(state);
         delivered.set(endpoint.endpointId, values);
       }
@@ -1977,6 +1986,9 @@ class AlexaBridgeService {
       if (!currentIds.has(id)) this.reportedDeviceValues.delete(id);
     }
     if (states.length) {
+      // If delivery is ambiguous, a later observation must reach the broker
+      // even if it has reverted to the value acknowledged before this attempt.
+      for (const id of delivered.keys()) this.reportedDeviceValues.delete(id);
       const result = await this.pushStateChangesToBroker([...delivered.keys()], 'device_update', { states, hubId: catalog.hubId });
       if (result?.success) {
         for (const [id, values] of delivered) this.reportedDeviceValues.set(id, values);
@@ -1993,11 +2005,51 @@ class AlexaBridgeService {
     this.scheduleDeviceUpdateSync();
   }
 
+  async consumeRestartState() {
+    // The server singleton owns this file. Consume it before sending any
+    // updates so an unclean exit falls back to replay on the next boot.
+    const claimed = this.restartStatePath + '.consuming';
+    try {
+      await fs.rename(this.restartStatePath, claimed);
+      const receipt = JSON.parse(await fs.readFile(claimed, 'utf8'));
+      const age = Date.now() - receipt.savedAt;
+      if (!(age >= 0 && age <= 10 * 60_000) || !Array.isArray(receipt.values)) return;
+      const values = new Map(receipt.values);
+      if (!/^[a-f0-9]{64}$/.test(receipt.pairing)
+        || [...values].some(([id, hash]) => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) return;
+      this.reportedPairing = receipt.pairing;
+      this.reportedDeviceValues = values;
+      console.log(`Alexa resumed ${values.size} acknowledged endpoint states after restart`);
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.warn('Alexa restart state unavailable:', error.message);
+    } finally {
+      await fs.rm(claimed, { force: true }).catch(() => {});
+    }
+  }
+
+  async stop() {
+    this.stopping = true;
+    deviceUpdateEmitter.off('devices:update', this.handleDeviceUpdate);
+    clearTimeout(this.deviceUpdateSyncTimer);
+    this.deviceUpdateSyncTimer = null;
+    await this.restartStateRead;
+    await this.deviceUpdateSyncPromise;
+    if (this.pendingDeviceUpdateIds.size) await this.flushPendingDeviceUpdates();
+    if (!this.reportedPairing || !this.reportedDeviceValues.size
+      || this.pendingDeviceUpdateIds.size || this.deviceUpdateSyncPromise) return;
+    const receipt = { savedAt: Date.now(), pairing: this.reportedPairing, values: [...this.reportedDeviceValues] };
+    const temp = this.restartStatePath + '.tmp';
+    await fs.writeFile(temp, JSON.stringify(receipt), { mode: 0o600 });
+    await fs.rename(temp, this.restartStatePath);
+    console.log(`Alexa saved ${receipt.values.length} acknowledged endpoint states for restart`);
+  }
+
   start() {
     if (this.started) {
       return;
     }
 
+    this.restartStateRead = this.consumeRestartState();
     deviceUpdateEmitter.on('devices:update', this.handleDeviceUpdate);
     this.started = true;
   }

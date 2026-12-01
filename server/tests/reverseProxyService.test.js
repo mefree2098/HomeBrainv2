@@ -103,6 +103,10 @@ test('buildDesiredConfig renders Caddy global options and enabled routes', async
   assert.match(result.caddyfile, /tls \{\n    on_demand\n  \}/);
   const [hub, other] = result.caddyfile.split('mail.example.com {');
   assert.doesNotMatch(hub, /health_uri|health_fails|health_interval/);
+  assert.match(hub, /lb_try_duration 25s/);
+  assert.match(hub, /lb_retry_match method GET HEAD\n/);
+  assert.match(hub, /keepalive 2s/);
+  assert.doesNotMatch(other, /lb_try_duration|lb_retry_match|keepalive/);
   assert.match(other, /health_uri/);
   assert.doesNotMatch(other, /health_fails|health_interval/);
 });
@@ -547,4 +551,18 @@ test('ensureBootstrapState preserves explicitly cleared expected public IP setti
   assert.equal(result.settings.expectedPublicIp, '');
   assert.equal(result.settings.expectedPublicIpv6, '');
   assert.doesNotMatch(result.settingsUpdated.join(','), /expectedPublicIp|expectedPublicIpv6/);
+});
+
+test('startup skips route rewrites only when the live Caddy config matches the intended config', async t => {
+  const caddy = require('../services/caddyAdminService');
+  const settings = createSettings({ lastApplyStatus: 'success', lastAppliedConfigHash: 'hash' });
+  t.mock.method(reverseProxyService, 'getSettings', async () => settings);
+  t.mock.method(reverseProxyService, 'buildDesiredConfig', async () => ({ caddyfile: 'desired', hash: 'hash', routes: [] }));
+  t.mock.method(caddy, 'adaptCaddyfile', async () => ({ result: { apps: {} } }));
+  let live = { apps: {} };
+  t.mock.method(caddy, 'getConfig', async () => live);
+  t.mock.method(ReverseProxyRoute, 'find', () => { throw new Error('entered full reconciliation'); });
+  assert.equal((await reverseProxyService.applyConfig('startup', { skipUnchanged: true })).success, true);
+  live = {};
+  await assert.rejects(reverseProxyService.applyConfig('startup', { skipUnchanged: true }), /entered full reconciliation/);
 });

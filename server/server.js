@@ -17,7 +17,7 @@ if (!homebrainServerLock.acquired) {
 
 const mongoose = require("mongoose");
 const { connectDB, closeDB } = require("./config/database");
-const { databaseAvailabilityGuard } = require("./middleware/databaseAvailability");
+const { createStartupDatabaseGuard } = require("./middleware/databaseAvailability");
 const { createApiRateLimit } = require('./middleware/apiRateLimit');
 const { rejectUnsafeRequestKeys } = require('./middleware/requestSafety');
 const express = require("express");
@@ -349,10 +349,10 @@ app.use(express.json({
 }));
 app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 app.use('/api', rejectUnsafeRequestKeys);
-app.use('/api', databaseAvailabilityGuard);
+const initialConnection = connectDB({ handleSignals: false });
+app.use('/api', createStartupDatabaseGuard(initialConnection));
 
-// Database connection
-const dbReady = connectDB({ handleSignals: false }).then(async () => {
+const dbReady = initialConnection.then(async () => {
   await require('./services/workflowCredentialService').migrate();
 });
 
@@ -905,6 +905,7 @@ async function gracefulShutdown(signal) {
   console.log('Preserving running automation executions for resume after restart');
 
   await runShutdownStep('Whisper service', () => whisperService.stopService());
+  await runShutdownStep('Alexa state reporting', () => alexaBridgeService.stop());
   await runShutdownStep('Alexa broker service', () => alexaBrokerService.stopService({
     preserveResumeAfterHostRestart: true,
     manual: false,

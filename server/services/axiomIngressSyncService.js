@@ -303,7 +303,7 @@ class AxiomIngressSyncService {
     const manifest = await fetchAxiomManifest();
     const routeSummary = await syncManagedRoutes(manifest, actor);
     const oidcSummary = await syncAxiomRedirectUris(manifest, actor);
-    const applySummary = await reverseProxyService.applyConfig(actor);
+    const applySummary = await reverseProxyService.applyConfig(actor, { skipUnchanged: reason === 'server-startup' });
 
     return {
       manifest: {
