@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { createHash } = require('node:crypto');
 const { collapseWhitespace } = require('../utils/stringSafety');
 const settingsService = require('./settingsService');
 const goveeAirQualityService = require('./goveeAirQualityService');
@@ -12,7 +13,7 @@ const weatherCacheStore = require('./weatherCacheStore');
 const DEFAULT_FORECAST_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_AIR_QUALITY_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_GEOCODE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
-const DEFAULT_FORECAST_STALE_IF_ERROR_MS = 30 * 60 * 1000;
+const DEFAULT_FORECAST_STALE_IF_ERROR_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_AIR_QUALITY_STALE_IF_ERROR_MS = 30 * 60 * 1000;
 const DEFAULT_GEOCODE_STALE_IF_ERROR_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_DASHBOARD_WEATHER_CACHE_TTL_MS = 60 * 1000;
@@ -671,7 +672,7 @@ async function loadPersistentWeatherFallback(kind, keys, staleIfErrorMs) {
   };
 }
 
-async function readThroughWeatherCache(cache, { kind, key, recoveryKeys = [], ttlMs, staleIfErrorMs, loader }) {
+async function readThroughWeatherCache(cache, { kind, key, recoveryKeys = [], ttlMs, staleIfErrorMs, loader, replaceBucket = false }) {
   const now = Date.now();
   let cached = cache.get(key);
 
@@ -680,12 +681,12 @@ async function readThroughWeatherCache(cache, { kind, key, recoveryKeys = [], tt
   }
 
   if (cached?.value !== undefined && cached.expiresAt > now) {
-    return cached.value;
+    return { value: cached.value, updatedAt: cached.updatedAt };
   }
 
   const wrappedLoader = async () => {
     const value = await loader();
-    await weatherCacheStore.setEntry(kind, [key, ...recoveryKeys], value);
+    await weatherCacheStore.setEntry(kind, [key, ...recoveryKeys], value, { replaceBucket });
     return value;
   };
 
@@ -694,10 +695,11 @@ async function readThroughWeatherCache(cache, { kind, key, recoveryKeys = [], tt
   const refresh = readThroughCache(cache, key, ttlMs, wrappedLoader, { staleIfErrorMs });
   if (cached?.value !== undefined && cached.updatedAt > 0 && now - cached.updatedAt <= staleIfErrorMs) {
     void refresh.catch(() => {});
-    return cached.value;
+    return { value: cached.value, updatedAt: cached.updatedAt };
   }
   try {
-    return await refresh;
+    const value = await refresh;
+    return { value, updatedAt: cache.get(key)?.updatedAt || now };
   } catch (error) {
     const persistedFallback = await loadPersistentWeatherFallback(kind, [key, ...recoveryKeys], staleIfErrorMs);
     if (persistedFallback) {
@@ -706,7 +708,7 @@ async function readThroughWeatherCache(cache, { kind, key, recoveryKeys = [], tt
         expiresAt: Math.min(Date.now() + ttlMs, persistedFallback.updatedAt + staleIfErrorMs),
         updatedAt: persistedFallback.updatedAt
       });
-      return persistedFallback.value;
+      return persistedFallback;
     }
 
     throw error;
@@ -847,7 +849,7 @@ async function fetchGeocodeCandidates(params) {
   return Array.isArray(response?.data?.results) ? response.data.results : [];
 }
 
-function createWeatherPayload(forecastResponse, airQualityResponse, location) {
+function createWeatherPayload(forecastResponse, airQualityResponse, location, fetchedAt = Date.now()) {
   if (!location && airQualityResponse && typeof airQualityResponse === 'object') {
     const looksLikeLocation = (
       Object.prototype.hasOwnProperty.call(airQualityResponse, 'name')
@@ -866,7 +868,10 @@ function createWeatherPayload(forecastResponse, airQualityResponse, location) {
   const daily = forecastResponse?.daily || {};
   const hourly = forecastResponse?.hourly || {};
   const airQualityCurrent = airQualityResponse?.current || {};
-  const todayCode = Array.isArray(daily.weather_code) ? daily.weather_code[0] : current.weather_code;
+  const offsetSeconds = Number(forecastResponse?.utc_offset_seconds) || 0;
+  const localDate = new Date(Date.now() + offsetSeconds * 1000).toISOString().slice(0, 10);
+  const todayIndex = Array.isArray(daily.time) ? Math.max(0, daily.time.indexOf(localDate)) : 0;
+  const todayCode = Array.isArray(daily.weather_code) ? daily.weather_code[todayIndex] : current.weather_code;
   const currentDescriptor = describeWeatherCode(current.weather_code);
   const todayDescriptor = describeWeatherCode(todayCode);
   const hourlyTimes = Array.isArray(hourly.time) ? hourly.time : [];
@@ -876,7 +881,7 @@ function createWeatherPayload(forecastResponse, airQualityResponse, location) {
   const hourlyCodes = Array.isArray(hourly.weather_code) ? hourly.weather_code : [];
 
   return {
-    fetchedAt: new Date().toISOString(),
+    fetchedAt: new Date(fetchedAt).toISOString(),
     location: {
       name: location?.name || 'Unknown location',
       latitude: location?.latitude ?? null,
@@ -897,11 +902,11 @@ function createWeatherPayload(forecastResponse, airQualityResponse, location) {
       icon: currentDescriptor.icon
     },
     today: {
-      highF: Array.isArray(daily.temperature_2m_max) ? toNumber(daily.temperature_2m_max[0]) : null,
-      lowF: Array.isArray(daily.temperature_2m_min) ? toNumber(daily.temperature_2m_min[0]) : null,
-      precipitationChance: Array.isArray(daily.precipitation_probability_max) ? toNumber(daily.precipitation_probability_max[0]) : null,
-      sunrise: Array.isArray(daily.sunrise) ? daily.sunrise[0] || null : null,
-      sunset: Array.isArray(daily.sunset) ? daily.sunset[0] || null : null,
+      highF: Array.isArray(daily.temperature_2m_max) ? toNumber(daily.temperature_2m_max[todayIndex]) : null,
+      lowF: Array.isArray(daily.temperature_2m_min) ? toNumber(daily.temperature_2m_min[todayIndex]) : null,
+      precipitationChance: Array.isArray(daily.precipitation_probability_max) ? toNumber(daily.precipitation_probability_max[todayIndex]) : null,
+      sunrise: Array.isArray(daily.sunrise) ? daily.sunrise[todayIndex] || null : null,
+      sunset: Array.isArray(daily.sunset) ? daily.sunset[todayIndex] || null : null,
       weatherCode: toNumber(todayCode),
       condition: todayDescriptor.label,
       icon: todayDescriptor.icon
@@ -988,7 +993,7 @@ function mergeTempestCurrentConditions(weatherPayload, tempestStation) {
 async function geocodeLocation(query, source) {
   const normalizedQuery = normalizeLocationQuery(query);
   const cacheKey = normalizedQuery.toLowerCase();
-  const resolvedLocation = await readThroughCache(geocodeCache, cacheKey, GEOCODE_CACHE_TTL_MS, async () => {
+  const lookup = async () => {
     const exactMatches = await fetchGeocodeCandidates({ name: normalizedQuery });
     let result = exactMatches[0] || null;
 
@@ -1013,9 +1018,22 @@ async function geocodeLocation(query, source) {
       timezone: result.timezone || null,
       name: buildLocationName(result, normalizedQuery || query)
     };
-  }, {
-    staleIfErrorMs: GEOCODE_STALE_IF_ERROR_MS
-  });
+  };
+
+  // Only the configured home needs durable geocoding. A changed setting must
+  // resolve independently, and one-off address searches stay in memory.
+  const resolvedLocation = source === 'saved'
+    ? (await readThroughWeatherCache(geocodeCache, {
+      kind: 'saved_location',
+      key: createHash('sha256').update(cacheKey).digest('hex'),
+      replaceBucket: true,
+      ttlMs: GEOCODE_CACHE_TTL_MS,
+      staleIfErrorMs: GEOCODE_STALE_IF_ERROR_MS,
+      loader: lookup
+    })).value
+    : await readThroughCache(geocodeCache, 'custom:' + cacheKey, GEOCODE_CACHE_TTL_MS, lookup, {
+      staleIfErrorMs: GEOCODE_STALE_IF_ERROR_MS
+    });
 
   return {
     ...resolvedLocation,
@@ -1150,7 +1168,7 @@ async function buildDashboardWeatherPayload(location, options = {}) {
 
   const weatherPayload = mergeTempestCurrentConditions(
     forecastResponse
-      ? createWeatherPayload(forecastResponse, airQualityResponse, location)
+      ? createWeatherPayload(forecastResponse.value, airQualityResponse?.value, location, forecastResponse.updatedAt)
       : createTempestFallbackWeatherPayload(location, tempestStation),
     tempestStation
   );
@@ -1298,7 +1316,7 @@ module.exports = {
   resolveWeatherHistoryPointLimit,
   resolveWeatherDashboardRequestOptions,
   __waitForWeatherRefreshesForTests: () => Promise.allSettled(
-    [...forecastCache.values(), ...airQualityCache.values()].map(entry => entry.promise).filter(Boolean)
+    [...forecastCache.values(), ...airQualityCache.values(), ...geocodeCache.values()].map(entry => entry.promise).filter(Boolean)
   ),
   __resetWeatherCachesForTests: () => {
     forecastCache.clear();
