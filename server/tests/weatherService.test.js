@@ -21,6 +21,7 @@ const {
   pickUsCityStateResult,
   resolveWeatherDashboardRequestOptions,
   resolveWeatherHistoryPointLimit,
+  __waitForWeatherRefreshesForTests,
   __resetWeatherCachesForTests
 } = require('../services/weatherService');
 
@@ -35,6 +36,7 @@ async function setupIsolatedWeatherCache(t) {
   __resetWeatherCachesForTests();
 
   t.after(async () => {
+    await __waitForWeatherRefreshesForTests();
     if (originalPersistPath === undefined) {
       delete process.env.WEATHER_PERSIST_PATH;
     } else {
@@ -997,7 +999,7 @@ test('fetchWeatherDashboard refreshes a stale Tempest station before loading pag
   assert.equal(payload.forecast.tempest.station?.observedAt, freshStation.observedAt);
 });
 
-test('fetchDashboardWeather falls back to stale cached forecast data when Open-Meteo is rate limited', async (t) => {
+test('fetchDashboardWeather serves a recent forecast while a rate-limited refresh is still pending', async (t) => {
   await setupIsolatedWeatherCache(t);
   const originalAxiosGet = axios.get;
   const originalGetSelectedStationSnapshot = tempestService.getSelectedStationSnapshot;
@@ -1042,6 +1044,8 @@ test('fetchDashboardWeather falls back to stale cached forecast data when Open-M
     }
   };
 
+  let releaseProvider;
+  const providerGate = new Promise(resolve => { releaseProvider = resolve; });
   let forecastRequests = 0;
 
   axios.get = async (url) => {
@@ -1051,6 +1055,7 @@ test('fetchDashboardWeather falls back to stale cached forecast data when Open-M
         return { data: forecastPayload };
       }
 
+      await providerGate;
       const error = new Error('Request failed with status code 429');
       error.response = { status: 429 };
       throw error;
@@ -1090,12 +1095,19 @@ test('fetchDashboardWeather falls back to stale cached forecast data when Open-M
 
   nowOffsetMs = (5 * 60 * 1000) + 1_000;
 
+  // Release the provider on a bounded timer as well, so a regression fails without hanging.
+  const guardTimer = setTimeout(releaseProvider, 1500);
+  const started = performance.now();
   const fallback = await fetchDashboardWeather({
     latitude: '40.1122',
     longitude: '-111.6543',
     label: 'Current location'
   });
 
+  const elapsed = performance.now() - started;
+  releaseProvider();
+  clearTimeout(guardTimer);
+  assert.ok(elapsed < 1200, `Dashboard waited ${elapsed}ms for the provider`);
   assert.equal(forecastRequests, 2);
   assert.equal(initial.current.temperatureF, 67.4);
   assert.equal(fallback.current.temperatureF, 67.4);

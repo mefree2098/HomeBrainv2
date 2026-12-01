@@ -1083,12 +1083,7 @@ async probeZWaveNodeCommandReadiness(node, context = {}) {
 
     if (typeof node.ping === 'function') {
       try {
-        ping = await Promise.race([
-          node.ping(true),
-          delay(timeoutMs).then(() => {
-            throw new Error(`Z-Wave ping timed out after ${timeoutMs}ms`);
-          })
-        ]);
+        ping = await withTimeout(node.ping(true), timeoutMs, `Z-Wave ping timed out after ${timeoutMs}ms`);
       } catch (error) {
         ping = false;
         pingError = error?.message || String(error);

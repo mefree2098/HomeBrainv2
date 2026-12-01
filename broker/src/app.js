@@ -572,14 +572,14 @@ function createRateLimitMiddleware() {
 }
 
 async function proxyToHub(store, hubId, kind, method = 'get', body = null) {
-  const hub = await store.getHub(hubId);
-  if (!hub?.registration) {
+  const registration = await store.getHubRegistration(hubId);
+  if (!registration) {
     const error = new Error(`Hub ${hubId} is not registered with the broker`);
     error.status = 404;
     throw error;
   }
 
-  const url = hub.registration[`${kind}Url`];
+  const url = registration[`${kind}Url`];
   if (!url) {
     const error = new Error(`Hub ${hubId} does not have a ${kind} URL configured`);
     error.status = 501;
@@ -593,7 +593,7 @@ async function proxyToHub(store, hubId, kind, method = 'get', body = null) {
     timeout: 10000,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${hub.registration.relayToken}`,
+      Authorization: `Bearer ${registration.relayToken}`,
       'X-HomeBrain-Hub-Id': hubId
     }
   });
@@ -611,20 +611,20 @@ async function requireHubAuth(store, req) {
     throw error;
   }
 
-  const hub = await store.getHub(hubId);
-  if (!hub?.registration) {
+  const registration = await store.getHubRegistration(hubId);
+  if (!registration) {
     const error = new Error('Hub is not registered');
     error.status = 404;
     throw error;
   }
 
-  if (!token || token !== hub.registration.relayToken) {
+  if (!token || token !== registration.relayToken) {
     const error = new Error('Hub authentication failed');
     error.status = 401;
     throw error;
   }
 
-  return hub;
+  return { hubId, registration };
 }
 
 async function requireAlexaAuth(store, req, options = {}) {
@@ -1971,11 +1971,10 @@ function createApp(options = {}) {
       await requireAlexaAuth(store, req, { expectedHubId: hubId });
 
       const response = await proxyToHub(store, hubId, 'state', 'post', { endpointIds });
-      await store.upsertState({
-        hubId,
-        states: response.states,
-        reason: 'hub_refresh'
-      });
+      // A single endpoint report is a read. Only a full refresh can replace the hub snapshot.
+      if (!endpointIds.length) {
+        await store.upsertState({ hubId, states: response.states, reason: 'hub_refresh' });
+      }
 
       return res.status(200).json(response);
     } catch (error) {

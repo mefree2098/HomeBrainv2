@@ -692,10 +692,10 @@ class BrokerStore {
     return clone(await task(snapshot));
   }
 
-  async write(task, shouldRun) {
+  async write(task, shouldRun, readWhenSkipped) {
     return this.runExclusive(async () => {
       await this.init();
-      if (shouldRun && !shouldRun(this.state)) return [];
+      if (shouldRun && !shouldRun(this.state)) return readWhenSkipped ? clone(readWhenSkipped(this.state)) : [];
       const workingState = normalizeStoreState(clone(this.state));
       pruneExpiredEntries(workingState);
       const result = await task(workingState);
@@ -765,6 +765,12 @@ class BrokerStore {
       ...hub,
       accounts
     };
+  }
+
+  async getHubRegistration(hubId) {
+    await this.init();
+    const key = safeRecordKey(hubId, 'hubId');
+    return clone(this.state.hubs[key]?.registration || null);
   }
 
   async getHub(hubId) {
@@ -1079,27 +1085,24 @@ class BrokerStore {
   }
 
   async resolveAccessToken(token) {
-    return this.write((state) => {
-      const tokenHash = sha256(trimString(token));
+    const tokenHash = sha256(trimString(token));
+    const resolve = (state, touch = false) => {
       const accessToken = state.accessTokens[tokenHash];
-      if (!accessToken) {
+      if (!accessToken || !(Date.parse(accessToken.expiresAt) > Date.now())) {
         throw new Error('Access token is invalid or expired');
       }
-
-      if (accessToken.revokedAt) {
-        throw new Error('Access token has been revoked');
-      }
+      if (accessToken.revokedAt) throw new Error('Access token has been revoked');
 
       const accountLink = state.accountLinks[accessToken.brokerAccountId];
       if (!accountLink || accountLink.status !== 'linked') {
         throw new Error('Linked account is no longer active');
       }
-
-      const timestamp = new Date().toISOString();
-      accessToken.lastUsedAt = timestamp;
-      accountLink.lastSeenAt = timestamp;
-      accountLink.updatedAt = timestamp;
-
+      if (touch) {
+        const timestamp = new Date().toISOString();
+        accessToken.lastUsedAt = timestamp;
+        accountLink.lastSeenAt = timestamp;
+        accountLink.updatedAt = timestamp;
+      }
       return {
         brokerAccountId: accessToken.brokerAccountId,
         hubId: accessToken.hubId,
@@ -1109,7 +1112,12 @@ class BrokerStore {
         expiresAt: accessToken.expiresAt,
         accountLink
       };
-    });
+    };
+    // Serialize with revocation, but write last-use telemetry at most once per minute per token.
+    return this.write(state => resolve(state, true), state => {
+      const lastUsed = Date.parse(state.accessTokens[tokenHash]?.lastUsedAt);
+      return !Number.isFinite(lastUsed) || Date.now() - lastUsed >= 60_000;
+    }, resolve);
   }
 
   async revokeAccessToken(token) {
