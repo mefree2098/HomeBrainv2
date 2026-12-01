@@ -1376,3 +1376,64 @@ test('fetchDashboardWeather restores persisted forecast and AQI cache after a re
   assert.equal(restored.current.condition, 'Mostly Clear');
   assert.equal(restored.tempest.station?.name, 'Lehi');
 });
+
+test('saved weather survives a provider outage across restart and preserves the forecast age', async (t) => {
+  const persistPath = await setupIsolatedWeatherCache(t);
+  const settings = require('../services/settingsService');
+  let savedLocation = 'First town';
+  let offline = false;
+  let geocodes = 0;
+  t.mock.method(settings, 'getSetting', async () => savedLocation);
+  t.mock.method(tempestService, 'getSelectedStationSnapshot', async () => null);
+  t.mock.method(axios, 'get', async (url, { params }) => {
+    if (url.includes('geocoding-api')) {
+      geocodes++;
+      if (offline) throw new Error('Geocoding unavailable');
+      return { data: { results: [{ name: params.name, latitude: 51, longitude: 1 }] } };
+    }
+    if (offline) throw new Error('Provider unavailable');
+    if (url.includes('air-quality-api')) return { data: { current: { us_aqi: 20 } } };
+    return { data: { current: { temperature_2m: 65 } } };
+  });
+
+  await fetchDashboardWeather({});
+  await fetchDashboardWeather({ address: 'Temporary query' });
+  const disk = JSON.parse(await fs.readFile(persistPath, 'utf8'));
+  assert.equal(Object.keys(disk.saved_location).length, 1);
+  assert.match(Object.keys(disk.saved_location)[0], /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(disk), /Temporary query/);
+  const hourAgo = new Date(Date.now() - 3600000).toISOString();
+  for (const entry of Object.values(disk.forecast)) entry.updatedAt = hourAgo;
+  await fs.writeFile(persistPath, JSON.stringify(disk));
+  __resetWeatherCachesForTests();
+  offline = true;
+
+  const restored = await fetchDashboardWeather({});
+  assert.equal(restored.current.temperatureF, 65);
+  assert.equal(restored.fetchedAt, hourAgo);
+  assert.equal(geocodes, 2);
+  await __waitForWeatherRefreshesForTests();
+  savedLocation = 'Second town';
+  await assert.rejects(fetchDashboardWeather({}), /Geocoding unavailable/);
+  await assert.rejects(fetchDashboardWeather({ address: 'Temporary query' }), /Geocoding unavailable/);
+
+  savedLocation = 'First town';
+  for (const entry of Object.values(disk.forecast)) {
+    entry.updatedAt = new Date(Date.now() - 3 * 3600000).toISOString();
+  }
+  await fs.writeFile(persistPath, JSON.stringify(disk));
+  __resetWeatherCachesForTests();
+  await assert.rejects(fetchDashboardWeather({}), /Provider unavailable/);
+});
+
+test('cached daily forecast selects today after local midnight', () => {
+  const localToday = new Date(Date.now() - 7 * 3600000).toISOString().slice(0, 10);
+  const result = createWeatherPayload({
+    utc_offset_seconds: -7 * 3600,
+    daily: {
+      time: ['previous day', localToday], temperature_2m_max: [55, 69], weather_code: [0, 63]
+    }
+  }, null, {});
+  assert.equal(result.today.highF, 69);
+  assert.equal(result.today.weatherCode, 63);
+});

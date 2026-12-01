@@ -75,7 +75,7 @@ async function getEntry(kind, keys = []) {
   return null;
 }
 
-async function setEntry(kind, keys, value) {
+async function setEntry(kind, keys, value, { replaceBucket = false } = {}) {
   const targetKeys = Array.from(new Set((Array.isArray(keys) ? keys : [keys]).filter(Boolean)));
   if (targetKeys.length === 0) {
     return;
@@ -83,7 +83,7 @@ async function setEntry(kind, keys, value) {
 
   const store = await ensureStoreLoaded();
   const nowIso = new Date().toISOString();
-  if (!store[kind] || typeof store[kind] !== 'object') {
+  if (replaceBucket || !store[kind] || typeof store[kind] !== 'object') {
     store[kind] = {};
   }
 
