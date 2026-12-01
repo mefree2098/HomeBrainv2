@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { isDeepStrictEqual } = require('node:util');
 const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
@@ -1597,7 +1598,7 @@ class MatterService {
     };
 
     this.config = config;
-    await this.saveConfig();
+    if (!isDeepStrictEqual(existing, config)) await this.saveConfig();
     return this.config;
   }
 
@@ -3408,6 +3409,7 @@ class MatterService {
           this.runtime = null;
           const controller = await this.createMatterController(config);
           this.controller = controller;
+          this.controllerRecovery = recovery;
           this.controllerError = null;
           this.startError = null;
           return controller;

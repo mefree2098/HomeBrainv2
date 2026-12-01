@@ -71,3 +71,31 @@ test('dispatchHandler returns the handler result on success and logs no error', 
   await new Promise((resolve) => setImmediate(resolve));
   assert.strictEqual(lastErrorLog(), null, 'no error log entry on success');
 });
+
+test('diagnostic reads share the driver-ready event before accessing a restarting controller', async () => {
+  const { EventEmitter } = require('node:events');
+  const driver = new EventEmitter();
+  driver.ready = false;
+  const methods = require('../services/directRadioZwave');
+  const context = {
+    zwave: { driver, started: true },
+    start: async () => {},
+    getZWaveControllerNodes: () => driver.ready ? new Map() : null,
+    getZWaveNode: () => {
+      assert.equal(driver.ready, true);
+      return { node: { id: 16 } };
+    },
+    attachZWaveNodeStatusListeners() {},
+    serializeZWaveNodeSummary: node => node,
+    getZWaveNodeSecurityDiagnostics: () => ({}),
+    getZWaveNodeValueDiagnostics: () => [],
+    getZWaveJsLogTail: async () => []
+  };
+  const reads = [1, 2].map(() => methods.getZWaveNodeDiagnostics.call(context, 16));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(driver.listenerCount('driver ready'), 1);
+  driver.ready = true;
+  driver.emit('driver ready');
+  for (const result of await Promise.all(reads)) assert.equal(result.node.id, 16);
+  assert.equal(driver.listenerCount('driver ready'), 0);
+});

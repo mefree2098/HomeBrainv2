@@ -72,6 +72,9 @@ class SmartThingsService {
     this.refreshAccessTokenPromise = null;
     this.lastRecordedConnectionState = null;
     this.lastSuccessfulDeviceSyncAt = 0;
+  }
+
+  startBackgroundTasks() {
     if (this.backgroundTasksEnabled && this.deviceStatusSyncIntervalMs > 0) {
       this.startDeviceStatusSync();
     }

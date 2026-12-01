@@ -68,3 +68,22 @@ test('databaseAvailabilityGuard returns 503 when MongoDB is unavailable', (t) =>
     }
   });
 });
+
+test('startup API requests share the first database connection and respect disconnected clients', async t => {
+  const { createStartupDatabaseGuard } = require('../middleware/databaseAvailability');
+  const connection = Promise.withResolvers();
+  let ready = false;
+  t.mock.method(databaseConfig, 'isDatabaseReady', () => ready);
+  const guard = createStartupDatabaseGuard(connection.promise);
+  let nextCalls = 0;
+  const pending = [createResponseRecorder(), { destroyed: true }].map(res => guard({}, res, () => nextCalls++));
+  assert.equal(nextCalls, 0);
+  ready = true;
+  connection.resolve();
+  await Promise.all(pending);
+  assert.equal(nextCalls, 1);
+  ready = false;
+  const res = createResponseRecorder();
+  await guard({}, res, () => assert.fail());
+  assert.equal(res.statusCode, 503);
+});

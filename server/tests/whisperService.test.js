@@ -171,3 +171,14 @@ test('Whisper CUDA failure detection includes out-of-memory startup logs', () =>
     true
   );
 });
+
+test('an idle Whisper installation is verified once on demand across concurrent status requests', async t => {
+  const config = createConfig({ autoStart: false, serviceStatus: 'stopped' });
+  t.mock.method(whisperService, '_getConfig', async () => config);
+  let probes = 0;
+  t.mock.method(whisperService, '_detectDependencies', async () => { probes++; return true; });
+  await whisperService.initialize();
+  assert.equal(probes, 0);
+  await Promise.all([whisperService.getStatus(), whisperService.getStatus()]);
+  assert.equal(probes, 1);
+});

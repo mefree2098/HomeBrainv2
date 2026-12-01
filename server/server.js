@@ -17,7 +17,7 @@ if (!homebrainServerLock.acquired) {
 
 const mongoose = require("mongoose");
 const { connectDB, closeDB } = require("./config/database");
-const { databaseAvailabilityGuard } = require("./middleware/databaseAvailability");
+const { createStartupDatabaseGuard } = require("./middleware/databaseAvailability");
 const { createApiRateLimit } = require('./middleware/apiRateLimit');
 const { rejectUnsafeRequestKeys } = require('./middleware/requestSafety');
 const express = require("express");
@@ -349,10 +349,10 @@ app.use(express.json({
 }));
 app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 app.use('/api', rejectUnsafeRequestKeys);
-app.use('/api', databaseAvailabilityGuard);
+const initialConnection = connectDB({ handleSignals: false });
+app.use('/api', createStartupDatabaseGuard(initialConnection));
 
-// Database connection
-const dbReady = connectDB({ handleSignals: false }).then(async () => {
+const dbReady = initialConnection.then(async () => {
   await require('./services/workflowCredentialService').migrate();
 });
 
@@ -677,6 +677,7 @@ let automationRuntimeServicesStarted = false;
 
 async function initializeDiscoveryService() {
   try {
+    await dbReady;
     const settings = await settingsService.getSettings();
     const shouldEnable = settings?.autoDiscoveryEnabled === true;
 
@@ -736,7 +737,11 @@ async function startAutomationRuntimeServices() {
 void initializeDiscoveryService();
 alexaBridgeService.start();
 void dbReady
-  .then(() => startAutomationRuntimeServices())
+  .then(() => {
+    smartThingsService.startBackgroundTasks();
+    ecobeeService.startBackgroundTasks();
+    return startAutomationRuntimeServices();
+  })
   .catch((error) => {
     console.warn(`Automation runtime services startup skipped: ${error.message}`);
   });
@@ -754,6 +759,7 @@ void dbReady
 // Initialize Whisper Service (local STT)
 (async () => {
   try {
+    await dbReady;
     await whisperService.initialize();
     console.log('Whisper Service initialized successfully');
   } catch (error) {
@@ -775,6 +781,7 @@ void dbReady
 // Initialize MQTT platform bridge
 (async () => {
   try {
+    await dbReady;
     const status = await mqttPlatformService.initialize({
       eventStreamService,
       deviceUpdateEmitter
@@ -788,6 +795,7 @@ void dbReady
 // Prime profile acknowledgment audio in background
 (async () => {
   try {
+    await dbReady;
     await voiceAcknowledgmentService.primeAllProfiles();
     console.log('Voice acknowledgment cache primed');
   } catch (error) {
@@ -905,6 +913,7 @@ async function gracefulShutdown(signal) {
   console.log('Preserving running automation executions for resume after restart');
 
   await runShutdownStep('Whisper service', () => whisperService.stopService());
+  await runShutdownStep('Alexa state reporting', () => alexaBridgeService.stop());
   await runShutdownStep('Alexa broker service', () => alexaBrokerService.stopService({
     preserveResumeAfterHostRestart: true,
     manual: false,

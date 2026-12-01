@@ -1099,3 +1099,42 @@ test('pairWithBroker preserves the requested broker control URL after registrati
   assert.equal(result.success, true);
   assert.equal(registration.brokerBaseUrl, 'http://127.0.0.1:4301');
 });
+
+test('a short restart resumes only acknowledged states for the original broker pairing', async t => {
+  const fs = require('node:fs/promises');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'alexa-restart-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const restartStatePath = path.join(dir, 'receipt.json');
+  const pairing = { status: 'paired', hubId: 'home', brokerBaseUrl: 'http://broker', relayTokenHash: 'first' };
+  let value = 'ON';
+  let pushes = 0;
+  t.mock.method(alexaProjectionService, 'buildCatalog', async () => ({ hubId: 'home', endpoints: [{
+    endpointId: 'hb:home:device:lamp', cookie: { entityId: 'lamp' },
+    state: { properties: [{ namespace: 'Alexa.PowerController', name: 'powerState', value, timeOfSample: Date.now() }] }
+  }] }));
+  const boot = () => {
+    const bridge = new AlexaBridgeService({ restartStatePath });
+    bridge.ensureRegistration = async () => pairing;
+    bridge.pushStateChangesToBroker = async () => { pushes++; return { success: true }; };
+    bridge.start();
+    return bridge;
+  };
+  const first = boot();
+  await first.syncDeviceUpdatesToBroker(['lamp']);
+  await first.stop();
+  const second = boot();
+  await second.syncDeviceUpdatesToBroker(['lamp']);
+  assert.equal(pushes, 1);
+  await assert.rejects(fs.access(restartStatePath), { code: 'ENOENT' });
+  value = 'OFF';
+  await second.syncDeviceUpdatesToBroker(['lamp']);
+  assert.equal(pushes, 2);
+  await second.stop();
+  pairing.relayTokenHash = 'second';
+  const repaired = boot();
+  await repaired.syncDeviceUpdatesToBroker(['lamp']);
+  assert.equal(pushes, 3);
+  await repaired.stop();
+});
