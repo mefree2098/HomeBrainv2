@@ -3367,7 +3367,7 @@ class MatterService {
     runtime.GeneralCommissioning = require('@matter/main/clusters').GeneralCommissioning;
     runtime.clusters = require('@matter/main/clusters');
     runtime.types = require('@matter/main/types');
-    runtime.NodeJsEnvironment = require('@matter/nodejs').NodeJsEnvironment;
+    runtime.NodeJsEnvironment = require('./matterFileStorage').createMatterEnvironment;
     runtime.CommissioningController = require('@project-chip/matter.js').CommissioningController;
     try {
       runtime.NodeJsBle = require('@matter/nodejs-ble').NodeJsBle;
