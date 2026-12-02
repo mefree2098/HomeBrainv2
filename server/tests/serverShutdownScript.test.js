@@ -12,7 +12,9 @@ test('server shutdown bounds HTTP drain and force closes lingering connections',
   assert.match(serverScript, /server\.closeIdleConnections\(\)/);
   assert.match(serverScript, /server\.closeAllConnections\(\)/);
   assert.match(serverScript, /Timed out waiting \$\{HTTP_CLOSE_TIMEOUT_MS\}ms for \$\{name\} to stop/);
-  assert.match(serverScript, /await runShutdownStep\('HTTP server'/);
+  const drain = serverScript.indexOf("await runShutdownStep('HTTP server'");
+  const radio = serverScript.indexOf("await runShutdownStep('direct radio service'");
+  assert.ok(drain > 0 && radio > drain, 'HTTP drains before the radio node map is released');
 });
 
 test('server shutdown explicitly stops both websocket servers before HTTP close', () => {

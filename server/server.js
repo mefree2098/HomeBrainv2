@@ -895,6 +895,9 @@ async function gracefulShutdown(signal) {
   await runShutdownStep('voice websocket server', () => voiceWsServer.stop());
   await runShutdownStep('Reachy snapshot storage', () => reachySnapshotService.cleanup());
   await runShutdownStep('device websocket server', () => deviceWebSocket.stop());
+  // Drain accepted requests while their dependencies are still available.
+  // Caddy holds new connections for the replacement process.
+  await runShutdownStep('HTTP server', () => closeServer(httpServer, 'HTTP server'), HTTP_CLOSE_TIMEOUT_MS + 1000);
   await runShutdownStep('direct radio service', () => directRadioService.shutdown(), DIRECT_RADIO_SHUTDOWN_TIMEOUT_MS);
   await runShutdownStep('discovery service', () => discoveryService.stop());
   await runShutdownStep('automation scheduler service', () => automationSchedulerService.stop());
@@ -940,7 +943,6 @@ async function gracefulShutdown(signal) {
   await runShutdownStep('sensor node watchdog', () => sensorNodeService.shutdown());
   await runShutdownStep('telemetry listeners', () => telemetryService.shutdown());
   await runShutdownStep('Codex CLI sessions', () => shutdownCodexCliService());
-  await runShutdownStep('HTTP server', () => closeServer(httpServer, 'HTTP server'), HTTP_CLOSE_TIMEOUT_MS + 1000);
 
   await runShutdownStep('database', closeDB);
   process.exit(0);
