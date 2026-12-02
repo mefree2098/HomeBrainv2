@@ -413,7 +413,10 @@ class WhisperService {
       this.dependencyCheckDeferred = true;
       return;
     }
-    const installed = await this._detectDependencies();
+    // A successful model start already verifies the installed Python and GPU
+    // libraries. Avoid importing them in probe processes before the worker.
+    const startKnownInstallation = config.autoStart && config.isInstalled && config.serviceStatus !== 'installing';
+    const installed = startKnownInstallation || await this._detectDependencies();
     if (config.serviceStatus === 'installing') {
       config.serviceStatus = installed ? 'stopped' : 'error';
       if (!installed && !config.lastError?.message) {
@@ -432,6 +435,7 @@ class WhisperService {
           await this.startService();
         }
       } catch (error) {
+        if (startKnownInstallation) await this._detectDependencies();
         await config.setError(error.message);
         console.error('Failed to auto-start Whisper service:', error.message);
       }
