@@ -182,3 +182,20 @@ test('an idle Whisper installation is verified once on demand across concurrent 
   await Promise.all([whisperService.getStatus(), whisperService.getStatus()]);
   assert.equal(probes, 1);
 });
+
+test('an installed auto-start worker validates its own runtime and probes only on failure', async t => {
+  const config = createConfig({ autoStart: true, isInstalled: true, serviceStatus: 'stopped' });
+  const startups = [];
+  const diagnostics = [];
+  t.mock.method(whisperService, '_getConfig', async () => config);
+  t.mock.method(whisperService, '_detectDependencies', async () => { diagnostics.push('diagnose'); return false; });
+  t.mock.method(whisperService, 'startService', async () => {
+    startups.push('start');
+    if (startups.length === 2) throw new Error('model unavailable');
+  });
+  await whisperService.initialize();
+  assert.deepEqual(diagnostics, []);
+  await whisperService.initialize();
+  assert.deepEqual(diagnostics, ['diagnose']);
+  assert.equal(startups.length, 2);
+});

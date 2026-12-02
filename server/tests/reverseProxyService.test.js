@@ -103,7 +103,7 @@ test('buildDesiredConfig renders Caddy global options and enabled routes', async
   assert.match(result.caddyfile, /tls \{\n    on_demand\n  \}/);
   const [hub, other] = result.caddyfile.split('mail.example.com {');
   assert.doesNotMatch(hub, /health_uri|health_fails|health_interval/);
-  assert.match(hub, /lb_try_duration 25s/);
+  assert.match(hub, /lb_try_duration 35s/);
   assert.match(hub, /lb_retry_match method GET HEAD\n/);
   assert.match(hub, /keepalive 2s/);
   assert.doesNotMatch(other, /lb_try_duration|lb_retry_match|keepalive/);

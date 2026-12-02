@@ -587,7 +587,7 @@ function buildSiteBlock(route, settings) {
   if (soleHub) {
     // The single local backend briefly releases its port during replacement.
     // A failed dial sent no request. Only reads may retry after a round trip.
-    lines.push('      lb_try_duration 25s');
+    lines.push('      lb_try_duration 35s');
     lines.push('      lb_try_interval 250ms');
     lines.push('      lb_retry_match method GET HEAD');
     lines.push('      transport http {');
