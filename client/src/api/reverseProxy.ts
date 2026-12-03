@@ -10,6 +10,7 @@ export interface ReverseProxyRoute {
   platformKey: string;
   displayName: string;
   upstreamProtocol: "http" | "https";
+  upstreamCaCertificate?: string;
   upstreamHost: string;
   upstreamPort: number;
   enabled: boolean;

@@ -120,6 +120,10 @@ const reverseProxyRouteSchema = new mongoose.Schema({
     enum: ['http', 'https'],
     default: 'http'
   },
+  upstreamCaCertificate: {
+    type: String,
+    default: ''
+  },
   upstreamHost: {
     type: String,
     required: true,
