@@ -134,6 +134,26 @@ function normalizePort(value) {
   return port;
 }
 
+function normalizeUpstreamCa(value) {
+  if (value == null || value === '') return '';
+  const message = 'Upstream CA must be one PEM-encoded CA certificate';
+  if (typeof value !== 'string' || value.length > 65536) throw new Error(message);
+  const pem = value.trim();
+  if (!pem) return '';
+  let certificate;
+  try {
+    certificate = new crypto.X509Certificate(pem);
+  } catch {
+    throw new Error(message);
+  }
+  const canonical = certificate.toString();
+  // X509Certificate reads the first PEM block. Reject any trailing key or second certificate.
+  if (!certificate.ca || canonical.replace(/\s/g, '') !== pem.replace(/\s/g, '')) {
+    throw new Error(message);
+  }
+  return canonical;
+}
+
 function normalizePath(value, fallback = '/') {
   const candidate = trimString(value, fallback);
   if (!candidate) {
@@ -487,7 +507,11 @@ async function probeUpstream(route) {
     const response = await axios.get(url, {
       timeout: 3_500,
       validateStatus: () => true,
-      httpsAgent: isHttps ? new https.Agent({ rejectUnauthorized: true }) : undefined
+      httpsAgent: isHttps ? new https.Agent({
+        rejectUnauthorized: true,
+        ca: route.upstreamCaCertificate || undefined
+      }) : undefined,
+      maxRedirects: isHttps && route.upstreamCaCertificate ? 0 : undefined
     });
 
     return {
@@ -606,6 +630,12 @@ function buildSiteBlock(route, settings) {
   if (route.upstreamProtocol === 'https') {
     lines.push('      transport http {');
     lines.push(`        tls_server_name ${quoteCaddy(route.upstreamHost)}`);
+    if (route.upstreamCaCertificate) {
+      const certificate = new crypto.X509Certificate(route.upstreamCaCertificate);
+      lines.push('        tls_trust_pool inline {');
+      lines.push(`          trust_der ${certificate.raw.toString('base64')}`);
+      lines.push('        }');
+    }
     lines.push('      }');
   }
   lines.push('    }');
@@ -659,6 +689,7 @@ function sanitizeRoutePayload(input = {}) {
     platformKey: defaults.platformKey,
     displayName: trimString(defaults.displayName) || hostname,
     upstreamProtocol,
+    upstreamCaCertificate: upstreamProtocol === 'https' ? normalizeUpstreamCa(input.upstreamCaCertificate) : '',
     upstreamHost,
     upstreamPort,
     enabled: normalizeBoolean(input.enabled, false),

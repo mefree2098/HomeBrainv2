@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const dns = require('dns').promises;
+const { X509Certificate } = require('node:crypto');
+const { rootCertificates } = require('node:tls');
 
 const axios = require('axios');
 const reverseProxyService = require('../services/reverseProxyService');
@@ -200,6 +202,42 @@ test('buildDesiredConfig pins production ACME to Let\'s Encrypt', async (t) => {
 
   assert.match(result.caddyfile, /acme_ca "https:\/\/acme-v02\.api\.letsencrypt\.org\/directory"/);
   assert.doesNotMatch(result.caddyfile, /acme-staging-v02/);
+});
+
+test('only the configured HTTPS upstream and its health probe trust the supplied CA', async (t) => {
+  const ca = rootCertificates[0];
+  const upstream = {
+    hostname: 'private.example.com', upstreamProtocol: 'https', upstreamHost: '192.0.2.10',
+    upstreamPort: 8443, upstreamCaCertificate: ca, healthCheckPath: '/health'
+  };
+  const other = { ...upstream, hostname: 'public.example.com', upstreamCaCertificate: '' };
+  t.mock.method(ReverseProxyRoute, 'find', () => ({
+    sort: () => ({ lean: async () => [upstream, other] })
+  }));
+  const settings = createSettings();
+  const { caddyfile } = await reverseProxyService.buildDesiredConfig(settings);
+  const [privateSite, publicSite] = caddyfile.split('public.example.com {');
+  assert.ok(privateSite.includes(`trust_der ${new X509Certificate(ca).raw.toString('base64')}`));
+  assert.match(privateSite, /tls_server_name "192\.0\.2\.10"/);
+  assert.doesNotMatch(publicSite, /tls_trust_pool/);
+
+  t.mock.method(dns, 'resolve4', async () => []);
+  t.mock.method(dns, 'resolve6', async () => []);
+  t.mock.method(caddyAdminService, 'ping', async () => ({ reachable: true }));
+  const get = t.mock.method(axios, 'get', async () => ({ status: 200 }));
+  await reverseProxyService.validateRoute(upstream, settings);
+  const options = get.mock.calls[0].arguments[1];
+  assert.equal(options.httpsAgent.options.ca, ca);
+  assert.equal(options.httpsAgent.options.rejectUnauthorized, true);
+  assert.equal(options.maxRedirects, 0);
+});
+
+test('route writes reject extra PEM material before saving the upstream CA', async () => {
+  const ca = rootCertificates[0];
+  await assert.rejects(reverseProxyService.createRoute({
+    hostname: 'private.example.com', upstreamProtocol: 'https', upstreamHost: '192.0.2.10',
+    upstreamPort: 8443, upstreamCaCertificate: ca + '\n' + ca
+  }), /one PEM-encoded CA certificate/);
 });
 
 test('validateRoute treats an unreachable upstream as an operational warning', async (t) => {

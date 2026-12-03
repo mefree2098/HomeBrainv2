@@ -47,6 +47,7 @@ type RouteFormState = {
   platformKey: string;
   displayName: string;
   upstreamProtocol: "http" | "https";
+  upstreamCaCertificate: string;
   upstreamHost: string;
   upstreamPort: string;
   enabled: boolean;
@@ -100,6 +101,7 @@ const EMPTY_FORM: RouteFormState = {
   platformKey: "custom",
   displayName: "",
   upstreamProtocol: "http",
+  upstreamCaCertificate: "",
   upstreamHost: "127.0.0.1",
   upstreamPort: "3000",
   enabled: false,
@@ -180,7 +182,7 @@ function RouteEditor({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-h-[90dvh] max-w-3xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{editingRoute ? "Edit Route" : "Create Route"}</DialogTitle>
           <DialogDescription>
@@ -254,6 +256,19 @@ function RouteEditor({
               />
             </div>
           </div>
+
+          {form.upstreamProtocol === "https" && (
+            <div className="space-y-2">
+              <Label htmlFor="route-upstream-ca">Upstream CA certificate (optional PEM)</Label>
+              <Textarea
+                id="route-upstream-ca"
+                rows={3}
+                value={form.upstreamCaCertificate}
+                onChange={(event) => onChange({ upstreamCaCertificate: event.target.value })}
+                placeholder="Leave empty to use system certificate authorities"
+              />
+            </div>
+          )}
 
           <div className="grid gap-4 md:grid-cols-4">
             <div className="space-y-2">
@@ -420,6 +435,7 @@ export function ReverseProxyManagement() {
       platformKey: route.platformKey,
       displayName: route.displayName,
       upstreamProtocol: route.upstreamProtocol,
+      upstreamCaCertificate: route.upstreamCaCertificate || "",
       upstreamHost: route.upstreamHost,
       upstreamPort: String(route.upstreamPort),
       enabled: route.enabled,
