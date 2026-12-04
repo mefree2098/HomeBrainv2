@@ -24,7 +24,7 @@ const OLLAMA_SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
 const OLLAMA_SEARCH_TIMEOUT_MS = 12000;
 const OLLAMA_CAPABILITY_ALLOWLIST = new Set(['vision', 'tools', 'thinking', 'embedding', 'cloud']);
 const OLLAMA_PRIVILEGED_HELPER_SYSTEM_PATH = '/usr/local/lib/homebrain/ollama-host-control.sh';
-const DEFAULT_MANAGED_OLLAMA_KEEP_ALIVE = '-1';
+const DEFAULT_MANAGED_OLLAMA_KEEP_ALIVE = '5m';
 const OLLAMA_INSTALL_SCRIPT = 'curl -fsSL https://ollama.com/install.sh | sh';
 const OLLAMA_INSTALL_SCRIPT_NO_START = `export OLLAMA_NO_START=1; ${OLLAMA_INSTALL_SCRIPT}`;
 const ALLOWED_INSTALL_SCRIPTS = new Set([

@@ -58,7 +58,7 @@ function summarizeZigbeeZnpPayload(payload = {}) {
   }, {});
 }
 
-function attachZigbeeJoinTrace(service, controller) {
+function attachZigbeeJoinTrace(service, controller, traceFrames) {
   const znp = controller?.adapter?.znp;
   if (!znp || typeof znp.on !== 'function' || znp.__homebrainJoinTraceAttached) {
     return;
@@ -68,6 +68,7 @@ function attachZigbeeJoinTrace(service, controller) {
   znp.on('received', (object = {}) => {
     const commandName = object?.command?.name || null;
     const joinRelated = ZIGBEE_JOIN_RELATED_COMMANDS.has(commandName);
+    if (!joinRelated && !traceFrames) return;
     service.log('info', 'zigbee', joinRelated
       ? 'Zigbee coordinator low-level join event'
       : 'Zigbee coordinator low-level frame', {
@@ -330,8 +331,20 @@ async startZigbeeOnce(serialPath) {
       this.log('info', 'zigbee', 'Starting Zigbee coordinator', {
         serialPath
       });
-      const { Controller } = require('zigbee-herdsman');
+      const { Controller, setLogger } = require('zigbee-herdsman');
       this.zigbee.converters = require('zigbee-herdsman-converters');
+      const traceFrames = parseEnabledFlag(process.env.HOMEBRAIN_ZIGBEE_FRAME_TRACE, false);
+      const log = (method) => (message, namespace) => {
+        console[method]('%s: %s', namespace, typeof message === 'function' ? message() : message);
+      };
+      const logger = {
+        debug: traceFrames ? log('debug') : () => {},
+        info: log('info'),
+        warning: log('warn'),
+        error: log('error')
+      };
+      setLogger(logger);
+      this.zigbee.converters.setLogger(logger);
       const config = await this.ensureControllerConfig();
       if (this.zigbee.networkResetRisk || !this.isCompleteZigbeeNetwork(config.zigbee)) {
         this.zigbee.started = false;
@@ -381,7 +394,7 @@ async startZigbeeOnce(serialPath) {
           permitJoinEnd: permitJoinEnd ? new Date(permitJoinEnd).toISOString() : null
         });
       });
-      attachZigbeeJoinTrace(this, controller);
+      attachZigbeeJoinTrace(this, controller, traceFrames);
 
       controller.on('deviceJoined', (payload) => {
         this.log('info', 'zigbee', 'Zigbee device joined', {
@@ -438,7 +451,7 @@ async startZigbeeOnce(serialPath) {
 
       this.zigbee.controller = controller;
       this.zigbee.lastStartResult = await controller.start();
-      attachZigbeeJoinTrace(this, controller);
+      attachZigbeeJoinTrace(this, controller, traceFrames);
       this.zigbee.started = true;
       this.zigbee.error = null;
       this.zigbee.networkReset = String(this.zigbee.lastStartResult || '').toLowerCase() === 'reset';

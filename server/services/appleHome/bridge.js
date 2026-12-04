@@ -7,6 +7,7 @@ const { catalog, assignBridges, digest, id } = require('./catalog');
 const { publishBridge } = require('./publisher');
 const { hasPlatformAccess } = require('../../utils/userPlatforms');
 const problem = (status, message) => Object.assign(new Error(message), { status });
+const DEVICE_REFRESH_DELAY_MS = 3000;
 
 function assertOwner(user) {
   if (!user || user.isActive !== true || user.isReadOnly || user.isReviewSandbox || user.role !== 'admin'
@@ -27,7 +28,10 @@ function lanInterfaces(interfaces = os.networkInterfaces(), requested = process.
     return [requested];
   }
   if (!eligible.length) throw problem(503, 'Apple Home needs a LAN-connected HomeBrain host. No private LAN interface was found.');
-  return eligible;
+  // Container links and the Thread radio also carry private addresses on a hub.
+  // Advertising on every veth can prevent the LAN announcement from completing.
+  const lan = eligible.filter((name) => !/^(?:veth[0-9a-f]+|br-[0-9a-f]{12}|docker\d+|wpan\d+)$/i.test(name));
+  return lan.length ? lan : eligible;
 }
 
 class AppleHomeBridge {
@@ -37,11 +41,28 @@ class AppleHomeBridge {
     this.bridges = new Map(); this.accessories = new Map(); this.operations = new Map();
     this.targets = []; this.skipped = []; this.lastError = ''; this.lastSync = null; this.config = null;
     this.queue = Promise.resolve(); this.initializing = null; this.interval = null; this.updateTimer = null;
+    this.refreshRequested = false;
     this.onDeviceUpdate = () => {
-      if (!this.config?.enabled || this.updateTimer) return;
-      this.updateTimer = setTimeout(() => { this.updateTimer = null; void this.refresh().catch(() => {}); }, 750);
-      this.updateTimer.unref?.();
+      if (this.isPublished()) this.scheduleRefresh(DEVICE_REFRESH_DELAY_MS);
     };
+  }
+  isPublished() {
+    return this.bridges.size > 0 && [...this.bridges.values()].every((bridge) => bridge.homebrainPublished);
+  }
+  scheduleRefresh(delay) {
+    if (!this.interval || !this.config?.enabled) return;
+    this.refreshRequested = true;
+    if (this.updateTimer) return;
+    this.updateTimer = setTimeout(async () => {
+      this.refreshRequested = false;
+      try { await this.refresh(); }
+      catch { /* refresh records the failure and withdraws the bridge. The interval retries. */ }
+      finally {
+        this.updateTimer = null;
+        if (this.refreshRequested) this.onDeviceUpdate();
+      }
+    }, delay);
+    this.updateTimer.unref?.();
   }
   serial(operation) {
     const result = this.queue.then(operation);
@@ -52,7 +73,7 @@ class AppleHomeBridge {
     if (!this.initializing) this.initializing = this.serial(async () => {
       this.config = await this.storage.read();
       this.events?.on('devices:update', this.onDeviceUpdate);
-      this.interval = setInterval(() => { void this.refresh().catch(() => {}); }, 30_000);
+      this.interval = setInterval(() => this.scheduleRefresh(0), 30_000);
       this.interval.unref?.();
       if (this.config?.enabled) await this.reconcile();
     }).catch(async (error) => { this.lastError = this.safeError(error); this.initializationError = error; await this.stopPublishing(); });
@@ -280,7 +301,7 @@ class AppleHomeBridge {
   }
   status(user) {
     if (user?.isReviewSandbox) throw problem(403, 'Apple Home cannot access a review sandbox.');
-    return { success: true, enabled: Boolean(this.config?.enabled), running: this.bridges.size > 0 && [...this.bridges.values()].every((b) => b.homebrainPublished),
+    return { success: true, enabled: Boolean(this.config?.enabled), running: this.isPublished(),
       namespace: this.config?.namespace || '', canManage: user?.role === 'admin' && !user?.isReadOnly && (!this.config || this.config.ownerId === id(user)),
       lastSync: this.lastSync, error: this.lastError,
       bridges: [...this.bridges].map(([index, bridge]) => ({ index, name: bridge.displayName, paired: Boolean(bridge._accessoryInfo?.paired()), port: this.config.port + index })),
@@ -304,7 +325,8 @@ class AppleHomeBridge {
     await this.storage.release();
   }
   async shutdown() {
-    clearInterval(this.interval); clearTimeout(this.updateTimer);
+    clearInterval(this.interval); this.interval = null;
+    clearTimeout(this.updateTimer);
     this.events?.off('devices:update', this.onDeviceUpdate);
     await this.serial(() => this.stopPublishing());
     for (const value of this.operations.values()) if (!(value instanceof Promise)) clearTimeout(value.timer);

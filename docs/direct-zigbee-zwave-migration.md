@@ -28,6 +28,7 @@ References:
 - [x] Linux/Jetson serial autodiscovery for Zooz ZST39 LR.
 - [x] Runtime status API for adapter presence, driver health, and paired-node counts.
 - [x] Web admin radio diagnostics/logging panel for Zigbee and Z-Wave with live SSE log replay, adapter health, serial-port scoring, pairing controls, and actionable USB visibility diagnostics.
+- Join events and warnings are logged by default. For packet-level Zigbee diagnostics, start HomeBrain with `HOMEBRAIN_ZIGBEE_FRAME_TRACE=true`.
 - [x] iPhone/iPad native radio diagnostics/logging parity: Settings exposes Zigbee/Z-Wave controller health, scored serial ports, replay/live-updating logs, pairing/inclusion/exclusion controls, stop controls, and log clearing.
 - [x] Permit-join / inclusion and exclusion / leave APIs.
 - [x] Device event normalization into HomeBrain device records.
