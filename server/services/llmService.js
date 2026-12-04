@@ -35,7 +35,7 @@ const DEFAULT_OPENAI_MODEL = 'gpt-5.2-codex';
 const OPENAI_MAX_OUTPUT_TOKENS = 1024;
 const DEFAULT_LOCAL_TIMEOUT_MS = 30000;
 const DEFAULT_PROVIDER_PRIORITY = ['local', 'codex', 'openai', 'anthropic'];
-const DEFAULT_LOCAL_KEEP_ALIVE = '-1';
+const DEFAULT_LOCAL_KEEP_ALIVE = '5m';
 
 async function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));

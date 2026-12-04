@@ -657,7 +657,13 @@ test('chat starts Ollama before sending a request when the service is down', asy
   assert.equal(result.message, 'Hello from Gemma');
 });
 
-test('chat requests keep the shared model loaded after responding', async (t) => {
+test('chat releases idle models after five minutes and honors an explicit keep-alive', async (t) => {
+  const previous = process.env.HOMEBRAIN_OLLAMA_KEEP_ALIVE;
+  delete process.env.HOMEBRAIN_OLLAMA_KEEP_ALIVE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HOMEBRAIN_OLLAMA_KEEP_ALIVE;
+    else process.env.HOMEBRAIN_OLLAMA_KEEP_ALIVE = previous;
+  });
   const service = new OllamaService();
   const originalGetConfig = OllamaConfig.getConfig;
   const originalAxiosPost = axios.post;
@@ -692,6 +698,9 @@ test('chat requests keep the shared model loaded after responding', async (t) =>
 
   await service.chat('gemma4:e2b', [{ role: 'user', content: 'Hi' }]);
 
+  assert.equal(requestBody.keep_alive, '5m');
+  process.env.HOMEBRAIN_OLLAMA_KEEP_ALIVE = '-1';
+  await service.chat('gemma4:e2b', [{ role: 'user', content: 'Hi' }]);
   assert.equal(requestBody.keep_alive, -1);
 });
 

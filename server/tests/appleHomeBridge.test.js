@@ -93,6 +93,57 @@ test('advertisements select real private LAN interfaces; not public or loopback-
   assert.throws(() => lanInterfaces({ en0: [{ address: '8.8.8.8', internal: false }] }, ''));
   assert.throws(() => lanInterfaces({ en0: [{ address: '192.168.1.2', internal: false }] }, 'typo'));
 });
+test('LAN discovery skips container and Thread links while honoring an explicit private interface', () => {
+  const interfaces = {
+    eth0: [{ address: '192.168.1.40' }],
+    'br-0123456789ab': [{ address: '172.18.0.1' }],
+    veth123abc: [{ address: 'fe80::1' }],
+    docker0: [{ address: '172.17.0.1' }],
+    wpan0: [{ address: 'fd12::1' }]
+  };
+  assert.deepEqual(lanInterfaces(interfaces, ''), ['eth0']);
+  assert.deepEqual(lanInterfaces(interfaces, 'docker0'), ['docker0']);
+  assert.deepEqual(lanInterfaces({ docker0: interfaces.docker0 }, ''), ['docker0']);
+});
+test('device bursts share one running catalog scan and one trailing scan; a failed publisher waits for the periodic retry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const events = new EventEmitter();
+  const storage = { read: async () => ({ enabled: true }), release: async () => {} };
+  const bridge = new AppleHomeBridge({ events, storage });
+  const published = { homebrainPublished: true, unpublish: async () => {} };
+  let scans = 0, completeScan;
+  bridge.reconcile = async () => {
+    scans++;
+    if (scans === 2) await new Promise((resolve) => { completeScan = resolve; });
+    if (scans === 3) throw new Error('discovery unavailable');
+    bridge.bridges.set(0, published);
+    published.homebrainPublished = true;
+  };
+  const tick = async (ms) => {
+    t.mock.timers.tick(ms);
+    await new Promise(setImmediate);
+  };
+  await bridge.initialize();
+  t.after(() => bridge.shutdown());
+  const burst = () => { for (let i = 0; i < 100; i++) events.emit('devices:update', []); };
+  burst();
+  await tick(3000);
+  burst();
+  await tick(3000);
+  assert.equal(scans, 2);
+  completeScan();
+  await tick(0);
+  await tick(3000);
+  assert.equal(scans, 3);
+  assert.equal(bridge.isPublished(), false);
+  burst();
+  await tick(10_000);
+  assert.equal(scans, 3);
+  await tick(11_000);
+  await tick(1);
+  assert.equal(scans, 4);
+  assert.equal(bridge.isPublished(), true);
+});
 test('pairing storage is private, stable, exclusive and corruption is not silently replaced', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hb-homekit-')); t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const store = new BridgeStorage(dir), config = store.create('admin');

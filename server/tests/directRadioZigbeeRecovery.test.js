@@ -57,6 +57,7 @@ test('failed startup releases the serial adapter without saving an incomplete co
     constructor() {
       super();
       this.adapter = new EventEmitter();
+      this.adapter.znp = new EventEmitter();
       this.adapter.stop = async () => { locked = false; releases++; };
     }
     async start() {
@@ -69,6 +70,14 @@ test('failed startup releases the serial adapter without saving an incomplete co
   }
   Object.defineProperty(herdsman, 'Controller', { value: Controller, configurable: true });
   const radio = service();
+  const messages = [];
+  radio.log = (_level, _protocol, message) => messages.push(message);
+  const trace = process.env.HOMEBRAIN_ZIGBEE_FRAME_TRACE;
+  delete process.env.HOMEBRAIN_ZIGBEE_FRAME_TRACE;
+  t.after(() => {
+    if (trace === undefined) delete process.env.HOMEBRAIN_ZIGBEE_FRAME_TRACE;
+    else process.env.HOMEBRAIN_ZIGBEE_FRAME_TRACE = trace;
+  });
   radio.ensureControllerConfig = async () => ({ zigbee: { panID: 123, extendedPanID: Array(8).fill(1), networkKey: Array(16).fill(2), channelList: [15] } });
   radio.syncZigbeeDevices = async () => {};
   await radio.startZigbee('/test');
@@ -80,6 +89,11 @@ test('failed startup releases the serial adapter without saving an incomplete co
   assert.equal(attempts, 2);
   assert.equal(radio.zigbee.started, true);
   assert.equal(radio.zigbee.error, null);
+  const znp = radio.zigbee.controller.adapter.znp;
+  znp.emit('received', { command: { name: 'incomingMsg' }, get payload() { assert.fail('idle frame was serialized'); } });
+  znp.emit('received', { command: { name: 'endDeviceAnnceInd' } });
+  assert.equal(messages.includes('Zigbee coordinator low-level join event'), true);
+  assert.equal(messages.includes('Zigbee coordinator low-level frame'), false);
 });
 
 test('failed adapter cleanup retains the controller for a subsequent cleanup attempt', async () => {
