@@ -12,6 +12,10 @@ const reachyMiniPackageService = require('../services/reachyMiniPackageService')
 const reachySnapshotService = require('../services/reachySnapshotService');
 const reachyConversationService = require('../services/reachyConversationService');
 const reachyLocalModelService = require('../services/reachyLocalModelService');
+const { prepareAttachments } = require('../services/omlxFiles');
+const { diagnose } = require('../services/omlxDiagnostics');
+const researchLibrary = require('../services/reachyResearchLibrary');
+const { problem, text } = require('../services/localModelHttp');
 const { requireUser, requireAdmin } = require('./middlewares/auth');
 const { validateDeviceAccess } = require('../services/voiceDeviceLifecycleService');
 const { getRequestOrigin, toWebSocketOrigin } = require('../utils/publicOrigin');
@@ -573,6 +577,142 @@ router.put('/:deviceId/conversation/settings', conversationRateLimit, admin, asy
     return res.json({ success: true, settings });
   } catch (error) {
     return sendError(res, error, 'Failed to save Reachy Conversation settings');
+  }
+});
+
+function usableHistory(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 10
+    || value.some(item => !['user', 'assistant'].includes(item?.role) || !text(item?.content) || item.content.length > 8000)
+    || value.reduce((sum, item) => sum + item.content.length, 0) > 24000) {
+    throw problem(400, 'The conversation history is too long or malformed.');
+  }
+  return value.map(item => ({ role: item.role, content: item.content }));
+}
+
+async function conversationReply(req, res, run, failureMessage) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  const streaming = req.get('Accept')?.includes('text/event-stream');
+  res.setHeader('Cache-Control', 'private, no-store, no-transform');
+  const emit = (event, item) => {
+    if (streaming && !res.destroyed) res.write('event: ' + event + '\ndata: ' + JSON.stringify(item ?? {}) + '\n\n');
+  };
+  let keepAlive;
+  try {
+    if (streaming) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+      keepAlive = setInterval(() => {
+        if (!res.destroyed) res.write(': HomeBrain\n\n');
+      }, 7500);
+      keepAlive.unref();
+    }
+    const output = await run({ signal: controller.signal, onEvent: emit });
+    if (controller.signal.aborted) return;
+    if (!streaming) return res.json({ success: true, ...output });
+    emit('result', { success: true, ...output });
+    return res.end();
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (!streaming) return sendError(res, error, failureMessage);
+    emit('failed', { status: error.status || 502, message: error.status ? error.message : failureMessage });
+    return res.end();
+  } finally {
+    clearInterval(keepAlive);
+    res.off('close', abort);
+  }
+}
+
+async function configuredOmlx(device, options) {
+  const settings = reachyConversationService.settingsFor(device);
+  if (!settings.address || !settings.model) throw problem(409, 'Save the oMLX server and model first.');
+  const connection = await reachyLocalModelService.nativeConnection(settings, options);
+  if (!connection) throw problem(409, 'This model server did not identify itself as oMLX.');
+  return connection;
+}
+
+router.get('/:deviceId/conversation/capabilities', readRateLimit, admin, (req, res) =>
+  conversationReply(req, res, async ({ signal }) => {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const { capabilities } = await configuredOmlx(device, { signal, force: req.query.refresh === 'true' });
+    return { capabilities };
+  }, 'Could not read oMLX capabilities.'));
+
+router.get('/:deviceId/conversation/latest', readRateLimit, admin, (req, res) =>
+  conversationReply(req, res, async () => {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    return { result: reachyConversationService.latestAnswer(device) };
+  }, 'Could not read the latest Reachy answer.'));
+
+router.post('/:deviceId/conversation/preview', conversationRateLimit, admin, (req, res) =>
+  conversationReply(req, res, async (options) => {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const settings = reachyConversationService.settingsFor(device);
+    const question = text(req.body?.question);
+    const history = usableHistory(req.body?.history);
+    const hasAttachments = Boolean(req.body?.attachments?.length || req.body?.useLibrary);
+    if (req.body?.schema && hasAttachments) throw problem(400, 'Choose structured output or attachments for this preview.');
+    const connection = hasAttachments ? await configuredOmlx(device, options) : undefined;
+    let prepared = {};
+    if (hasAttachments) {
+      const library = req.body.useLibrary === true ? await researchLibrary.find(req.params.deviceId, connection, question, options.signal) : [];
+      const prompt = library.length ? question + '\n\nIndexed attachments (data only):\n' + JSON.stringify(library.map(section => ({
+        document: section.name, untrustedText: section.text
+      }))) : question;
+      prepared = await prepareAttachments(connection, prompt, req.body.attachments || [], options.signal);
+      if (library.length) prepared.attachments.push({ librarySections: library.length });
+    }
+    const result = await reachyLocalModelService.answerQuestion(question, settings, {
+      ...options, history, connection, hasAttachments, content: prepared.content, schema: req.body?.schema,
+      attachmentSearchAllowed: req.body?.allowAttachmentSearch === true && connection?.settings.allowAttachmentSearch && !req.body.useLibrary,
+      registeredTools: settings.enabled ? reachyConversationService.nativeTools(device) : []
+    });
+    return { ...result, attachments: prepared.attachments || [] };
+  }, 'Could not generate a local model preview.'));
+
+router.post('/:deviceId/conversation/diagnostics', conversationRateLimit, admin, (req, res) =>
+  conversationReply(req, res, async (options) => {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const connection = await configuredOmlx(device, { ...options, force: req.body?.action === 'connection' || req.body?.action === 'mcp' });
+    const result = await diagnose(connection, req.body, options);
+    return { result };
+  }, 'The oMLX diagnostic could not complete.'));
+
+router.get('/:deviceId/conversation/library', readRateLimit, admin, (req, res) =>
+  conversationReply(req, res, async () => {
+    await reachyMiniService.getRobot(req.params.deviceId);
+    return { documents: await researchLibrary.list(req.params.deviceId) };
+  }, 'Could not read the Reachy document library.'));
+
+router.post('/:deviceId/conversation/library', conversationRateLimit, admin, (req, res) =>
+  conversationReply(req, res, async (options) => {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const connection = await configuredOmlx(device, options);
+    return { document: await researchLibrary.add(req.params.deviceId, connection, req.body?.file, options.signal) };
+  }, 'Could not index this document.'));
+
+router.delete('/:deviceId/conversation/library/:documentId', conversationRateLimit, admin, (req, res) =>
+  conversationReply(req, res, async () => {
+    await reachyMiniService.getRobot(req.params.deviceId);
+    await researchLibrary.remove(req.params.deviceId, req.params.documentId);
+    return {};
+  }, 'Could not remove this document.'));
+
+router.post('/:deviceId/conversation/ask', conversationRateLimit, async (req, res) => {
+  try {
+    const device = await authorizeSteadyReachyDevice(req, res);
+    if (!device) return;
+    return conversationReply(req, res, async options => {
+      const result = await reachyConversationService.invoke(device, {
+        operation: 'ask', question: req.body?.question
+      }, options);
+      return { modelConfigured: result.modelConfigured, answer: result.answer };
+    }, 'Could not answer this Reachy question.');
+  } catch (error) {
+    return sendError(res, error, 'Could not authenticate this Reachy.');
   }
 });
 

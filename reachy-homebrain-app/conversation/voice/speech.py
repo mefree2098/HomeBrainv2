@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from contextvars import ContextVar
@@ -10,6 +11,7 @@ from pathlib import Path
 import aiohttp
 import numpy as np
 from reachy_mini_conversation_app.huggingface_realtime import HuggingFaceRealtimeHandler
+from reachy_mini_conversation_app.tools.homebrain import ask_local
 
 from reachy_homebrain.config import HomeBrainConfig, SecureConfigStore
 
@@ -127,7 +129,7 @@ class HomeBrainSpeechHandler(HuggingFaceRealtimeHandler):
         ):
             self.replied_locally = True
             super()._emit_transcript("assistant", answer, True)
-            self._speak_reply(answer)
+            self._speak_reply(re.sub(r"\s*\[\d+\]", "", answer))
             notification = completed_tool.model_copy(update={"result": {"spokenByHomeBrain": True}})
             token = LOCAL_REPLY.set(True)
             try:
@@ -166,12 +168,14 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.command_ready = False
+        self.homebrain_resolved = False
         self.deps.homebrain_command_allowed = lambda: self.command_ready
 
     def begin_turn(self, wake_word: str) -> None:
         self.reply_wake_word = wake_word
         self.reply_task = None
         self.command_ready = False
+        self.homebrain_resolved = False
         self.replied_locally = False
         self.deps.homebrain_transcript = None
 
@@ -205,7 +209,39 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
             self.command_ready = True
         if role == "assistant" and not self.command_ready:
             return
+        if role == "assistant" and final and not self.homebrain_resolved:
+            if self._in_flight_tool_calls or self.reply_task is not None:
+                return
+            self.replied_locally = True
+            self.reply_task = asyncio.create_task(
+                self._answer_at_homebrain(self.deps.homebrain_transcript, self.reply_wake_word),
+                name="homebrain-local-answer",
+            )
+            return
         super()._emit_transcript(role, text, final)
+
+    async def _handle_tool_result(self, completed_tool) -> None:
+        if completed_tool.tool_name == "homebrain" and self.command_ready:
+            self.homebrain_resolved = True
+        await super()._handle_tool_result(completed_tool)
+
+    async def _answer_at_homebrain(self, question: str, wake_word: str) -> None:
+        config = self.deps.homebrain_config
+        answer = "I couldn't reach the selected local model for that question."
+        if config.device_token and config.http_base_url.startswith("https://"):
+            url = f"{config.http_base_url}/api/reachy-mini/{config.device_id}/conversation"
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=128)) as session:
+                    result = await ask_local(session, url, config.auth_headers(), question)
+                if result.get("modelConfigured") and isinstance(result.get("answer"), str):
+                    answer = result["answer"]
+                elif result.get("modelConfigured") is False:
+                    answer = "Choose a local model in HomeBrain before asking me a general question."
+            except (aiohttp.ClientError, TimeoutError, OSError, ValueError):
+                LOGGER.warning("HomeBrain could not answer the routed question")
+        if self.command_ready and self.reply_wake_word == wake_word:
+            HuggingFaceRealtimeHandler._emit_transcript(self, "assistant", answer, True)
+            await self._receive_reply(re.sub(r"\s*\[\d+\]", "", answer), wake_word)
 
     def _speak_reply(self, text: str) -> None:
         if self.command_ready:

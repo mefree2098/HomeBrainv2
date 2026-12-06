@@ -2,10 +2,13 @@ import { useEffect, useState } from "react"
 import { Loader2, Search, Sparkles } from "lucide-react"
 import {
   discoverReachyConversationModels,
+  getOmlxCapabilities,
   getReachyConversationSettings,
   saveReachyConversationSettings,
-  type ReachyConversationSettings
+  type ReachyConversationSettings,
+  type OmlxCapabilities
 } from "@/api/reachyMini"
+import { OmlxSettingsFields, ReachyOmlxPreview } from "@/components/ReachyOmlxPanel"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -19,7 +22,9 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
   const [savedAddress, setSavedAddress] = useState("")
   const [pin, setPin] = useState<string>()
   const [models, setModels] = useState<string[]>([])
-  const [busy, setBusy] = useState<"discover" | "save" | null>(null)
+  const [capabilities, setCapabilities] = useState<OmlxCapabilities>()
+  const [saved, setSaved] = useState<ReachyConversationSettings>()
+  const [busy, setBusy] = useState<"discover" | "save" | "refresh" | null>(null)
   const [status, setStatus] = useState("")
   const [error, setError] = useState("")
 
@@ -27,8 +32,16 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
     const controller = new AbortController()
     void getReachyConversationSettings(deviceId, controller.signal).then(settings => {
       setDraft(settings)
+      setSaved(settings)
       setSavedAddress(settings.address)
       setModels(settings.model ? [settings.model] : [])
+      if (settings.address && settings.model && settings.provider !== "ollama") {
+        void getOmlxCapabilities(deviceId, controller.signal).then(result => {
+          if (controller.signal.aborted) return
+          setCapabilities(result)
+          setModels(result.models.filter(model => model.chat).map(model => model.id))
+        }).catch(() => {})
+      }
     }).catch((failure: Error) => {
       if (!controller.signal.aborted) setError(failure.message)
     })
@@ -58,6 +71,7 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
         model: result.models.includes(draft.model) ? draft.model : ""
       })
       setModels(result.models)
+      setCapabilities(result.capabilities)
       setStatus(result.models.length ? `Found ${result.models.length} ${result.models.length === 1 ? "model" : "models"}` : "The server has no models available.")
     } catch (failure) {
       setError((failure as Error).message)
@@ -77,9 +91,11 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
         address: draft.address,
         model: draft.model,
         systemPrompt: draft.systemPrompt,
+        omlx: draft.omlx,
         pin
       })
       setDraft(saved)
+      setSaved(saved)
       setSavedAddress(saved.address)
       setPin(undefined)
       if (!saved.model) setModels([])
@@ -92,6 +108,22 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
   }
 
   const savedPinHere = draft.pinSaved && draft.address === savedAddress
+
+  async function refresh() {
+    setBusy("refresh")
+    setError("")
+    setStatus("")
+    try {
+      const result = await getOmlxCapabilities(deviceId, undefined, true)
+      setCapabilities(result)
+      setModels(result.models.filter(model => model.chat).map(model => model.id))
+      setStatus("Capabilities refreshed.")
+    } catch (error) {
+      setError((error as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
 
   return (
     <Card>
@@ -108,16 +140,21 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
             onCheckedChange={enabled => setDraft({ ...draft, enabled })} />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="reachy-model-address">Model server IP address</Label>
+          <Label htmlFor="reachy-model-address">Model server address</Label>
           <Input id="reachy-model-address" value={draft.address} disabled={!!busy}
-            placeholder="192.168.1.50:11434" autoComplete="off"
+            placeholder="192.168.1.50:8000" autoComplete="off"
             onChange={event => {
               setDraft({ ...draft, address: event.target.value, model: "", provider: "" })
               setModels([])
+              setCapabilities(undefined)
               setStatus("")
             }} />
-          <p className="text-xs text-muted-foreground">Include the port for your Ollama or OpenAI-compatible server if it uses a port other than 11434.</p>
+          <p className="text-xs text-muted-foreground">Use the server’s LAN hostname or IP address and port.</p>
         </div>
+        {capabilities && draft.omlx && (
+          <OmlxSettingsFields config={draft.omlx} capabilities={capabilities} modelId={draft.model}
+            disabled={!!busy} refresh={refresh} onChange={omlx => setDraft({ ...draft, omlx })} />
+        )}
         <div className="space-y-2">
           <Label htmlFor="reachy-model-pin">PIN or API key (optional)</Label>
           <div className="flex flex-wrap gap-2">
@@ -158,6 +195,10 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
           {busy === "save" && <Loader2 className="h-4 w-4 animate-spin" />}
           Save conversation settings
         </Button>
+        {capabilities && saved?.omlx && saved.address === draft.address && saved.model && (
+          <ReachyOmlxPreview key={saved.address + saved.model} deviceId={deviceId} config={saved.omlx}
+            capabilities={capabilities} modelId={saved.model} />
+        )}
       </CardContent>
     </Card>
   )

@@ -1,42 +1,16 @@
-const axios = require('axios');
-const { BlockList, isIP } = require('node:net');
+const Ajv = require('ajv');
+const { createHash } = require('node:crypto');
 const credentials = require('./workflowCredentialService');
+const { normalizeAddress, request, problem, text } = require('./localModelHttp');
+const { OmlxProvider, identify } = require('./omlxProvider');
+const { researchAnswer } = require('./omlxResearch');
+const native = require('./omlxSettings');
 
-const lan = new BlockList();
-for (const [subnet, prefix] of [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['127.0.0.0', 8]]) {
-  lan.addSubnet(subnet, prefix, 'ipv4');
-}
-lan.addSubnet('fc00::', 7, 'ipv6');
-lan.addAddress('::1', 'ipv6');
-
-const problem = (status, message) => Object.assign(new Error(message), { status });
-const text = value => typeof value === 'string' ? value.trim() : '';
 const protocols = {
   ollama: { models: '/api/tags', chat: '/api/chat' },
   openai: { models: '/v1/models', chat: '/v1/chat/completions' }
 };
-
-function normalizeAddress(value) {
-  const raw = text(value);
-  let url;
-  try {
-    if (!raw || raw.length > 160 || /[\s\\?#]/.test(raw)) throw new Error();
-    url = new URL(raw.includes('://') ? raw : `http://${isIP(raw) === 6 ? `[${raw}]` : raw}`);
-  } catch {
-    throw problem(400, 'Enter a local IP address with an optional port.');
-  }
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  const family = isIP(host);
-  if (!['http:', 'https:'].includes(url.protocol) || !family || !lan.check(host, `ipv${family}`)
-    || url.username || url.password || url.pathname !== '/') {
-    throw problem(400, 'Use a private LAN or loopback IP address for the model server.');
-  }
-  // Preserve an explicitly supplied port even when URL treats it as the default.
-  const explicitPort = isIP(raw) === 6 ? '' : raw.match(/:(\d+)\/?$/)?.[1];
-  const port = url.port || explicitPort || (url.protocol === 'http:' ? '11434' : '');
-  if (port && Number(port) < 1) throw problem(400, 'Enter a valid model server port.');
-  return `${url.protocol}//${url.hostname}${port ? `:${Number(port)}` : ''}`;
-}
+const knownServers = new Map();
 
 function normalizePin(value) {
   if (typeof value !== 'string' || value.length > 256 || !/^[!-~]*$/.test(value.trim())) {
@@ -52,32 +26,29 @@ async function pinFor(input, settings, address) {
   return saved.address === address ? normalizePin(saved.pin) : '';
 }
 
-async function request(address, path, pin, data, timeout = 3500) {
-  return axios.request({
-    baseURL: normalizeAddress(address),
-    url: path,
-    allowAbsoluteUrls: false,
-    method: data ? 'POST' : 'GET',
-    data,
-    headers: pin ? { Authorization: `Bearer ${pin}` } : {},
-    timeout,
-    proxy: false,
-    maxRedirects: 0,
-    maxContentLength: 512 * 1024
-  });
+async function probeNative(address, signal, refresh = false, pin = '') {
+  const cacheKey = createHash('sha256').update(address + '\0' + pin).digest('hex');
+  const previous = knownServers.get(cacheKey);
+  if (!refresh && previous?.expires > Date.now()) return previous.schema;
+  const schema = await identify(address, signal, pin);
+  if (knownServers.size >= 64) knownServers.delete(knownServers.keys().next().value);
+  knownServers.set(cacheKey, { schema, expires: Date.now() + (schema ? 300000 : 30000) });
+  return schema;
 }
 
-async function discoverModels(input, settings = {}) {
+async function discoverModels(input, settings = {}, options = {}) {
   const address = normalizeAddress(input.address);
   const pin = await pinFor(input, settings, address);
   for (const [provider, protocol] of Object.entries(protocols)) {
     let response;
     try {
-      response = await request(address, protocol.models, pin);
+      response = await request(address, protocol.models, pin, { signal: options.signal });
     } catch (error) {
       if (error.response?.status === 401 || error.response?.status === 403) {
         throw problem(401, 'The model server rejected the PIN or API key.');
       }
+      if (options.signal?.aborted) throw error;
+      if (error.status === 400) throw error;
       if (!error.response) throw problem(502, 'HomeBrain could not reach the model server at that address.');
       continue;
     }
@@ -85,9 +56,18 @@ async function discoverModels(input, settings = {}) {
     if (!Array.isArray(entries)) continue;
     const models = [...new Set(entries.map(entry => text(provider === 'ollama' ? entry?.name || entry?.model : entry?.id))
       .filter(id => id && id.length <= 240 && !/[\u0000-\u001f\u007f]/.test(id)))].slice(0, 150);
+    if (provider === 'openai') {
+      const schema = await probeNative(address, options.signal, true, pin);
+      if (schema || entries.some(entry => entry?.owned_by === 'omlx')) {
+        const capabilities = await new OmlxProvider(address, pin).capabilities({
+          force: true, signal: options.signal, schema, modelEntries: entries
+        });
+        return { address, provider: 'omlx', models: capabilities.models.filter(model => model.chat).map(model => model.id), capabilities };
+      }
+    }
     return { address, provider, models };
   }
-  throw problem(502, 'The address did not return an Ollama or OpenAI-compatible model list.');
+  throw problem(502, 'The address did not return a model list from oMLX, Ollama, or an OpenAI-compatible server.');
 }
 
 function publicSettings(settings = {}) {
@@ -98,13 +78,14 @@ function publicSettings(settings = {}) {
     model: settings.model || '',
     systemPrompt: settings.systemPrompt || '',
     pinSaved: Boolean(settings.pinRef),
-    realtimeVoiceProfileId: settings.realtimeVoiceProfileId || ''
+    realtimeVoiceProfileId: settings.realtimeVoiceProfileId || '',
+    omlx: native.settingsFor(settings.omlx)
   };
 }
 
 async function prepareSettings(current, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)
-    || Object.keys(input).some(key => !['enabled', 'address', 'pin', 'model', 'systemPrompt', 'realtimeVoiceProfileId'].includes(key))) {
+    || Object.keys(input).some(key => !['enabled', 'address', 'pin', 'model', 'systemPrompt', 'realtimeVoiceProfileId', 'omlx'].includes(key))) {
     throw problem(400, 'Invalid Reachy Conversation settings.');
   }
   const next = { ...current };
@@ -118,6 +99,7 @@ async function prepareSettings(current, input) {
     }
     next.systemPrompt = input.systemPrompt.trim();
   }
+  if (Object.hasOwn(input, 'omlx')) next.omlx = native.settingsFor(current.omlx, input.omlx);
   if (Object.hasOwn(input, 'realtimeVoiceProfileId')) {
     const profileId = input.realtimeVoiceProfileId;
     if (typeof profileId !== 'string' || (profileId && !/^[a-f0-9]{24}$/i.test(profileId))) {
@@ -135,10 +117,10 @@ async function prepareSettings(current, input) {
   const address = normalizeAddress(rawAddress);
   const model = Object.hasOwn(input, 'model') ? text(input.model) : current.model;
   if (!model || model.length > 240) throw problem(400, 'Select a model from the list.');
-  if (address === current.address && model === current.model && !Object.hasOwn(input, 'pin')) return next;
+  if (address === current.address && model === current.model && !Object.hasOwn(input, 'pin') && current.provider !== 'openai') return next;
 
   const discovered = await discoverModels({ ...input, address }, current);
-  if (!discovered.models.includes(model)) throw problem(400, 'The selected model is not available at that address.');
+  if (!discovered.models.includes(model)) throw problem(400, 'The selected chat model is not available at that address.');
   const pin = await pinFor(input, current, address);
   const pinRef = Object.hasOwn(input, 'pin') || address !== current.address
     ? (pin ? await credentials.store({ address, pin }) : null)
@@ -146,29 +128,97 @@ async function prepareSettings(current, input) {
   return { ...next, address, model, provider: discovered.provider, pinRef };
 }
 
-async function answerQuestion(question, settings) {
+async function nativeConnection(settings, { force = false, signal, address, pin } = {}) {
+  const host = normalizeAddress(address || settings.address);
+  const key = await pinFor(pin === undefined ? {} : { pin }, settings, host);
+  const schema = await probeNative(host, signal, force, key);
+  if (!schema && settings.provider !== 'omlx') return null;
+  const provider = new OmlxProvider(host, key);
+  const capabilities = await provider.capabilities({ force, schema, signal });
+  return { provider, capabilities, settings: { ...native.settingsFor(settings.omlx), model: settings.model, systemPrompt: settings.systemPrompt } };
+}
+
+async function structuredAnswer(connection, question, schema, options) {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema) || JSON.stringify(schema).length > 10000) {
+    throw problem(400, 'Provide a JSON Schema of up to 10,000 characters.');
+  }
+  if (!connection.capabilities.chatFields.includes('response_format')) {
+    throw problem(409, 'This oMLX server does not advertise native structured output.');
+  }
+  let validate;
+  try {
+    validate = new Ajv({ strict: false, validateFormats: false, ownProperties: true }).compile(schema);
+  } catch {
+    throw problem(400, 'The response JSON Schema is invalid or cannot be resolved locally.');
+  }
+  const messages = [
+    { role: 'system', content: connection.settings.systemPrompt || 'Return valid JSON matching the supplied schema.' },
+    { role: 'user', content: question }
+  ];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await connection.provider.chat(messages, connection.settings, connection.capabilities, {
+      stream: false, signal: options.signal, maxTokens: 1500,
+      responseFormat: { type: 'json_schema', json_schema: { name: 'homebrain_answer', strict: true, schema } }
+    });
+    let value;
+    try {
+      value = JSON.parse(result.message.content);
+    } catch {
+      value = undefined;
+    }
+    if (value !== undefined && validate(value)) {
+      return { modelConfigured: true, answer: JSON.stringify(value, null, 2), structured: value, sources: [], activity: [] };
+    }
+    messages.push(
+      { role: 'assistant', content: text(result.message.content).slice(0, 3000) },
+      { role: 'user', content: 'Correct your previous response to match every requirement of the JSON Schema. Return only the JSON value.' }
+    );
+  }
+  throw problem(502, 'oMLX did not return a valid response matching the JSON Schema.');
+}
+
+async function answerQuestion(question, settings, options = {}) {
   const prompt = text(question);
-  if (!prompt || prompt.length > 1500) throw problem(400, 'Ask a question of up to 1,500 characters.');
-  if (!settings.address || !settings.model || !Object.hasOwn(protocols, settings.provider)) {
+  const limit = options.voice ? 1500 : 8000;
+  if (!prompt || prompt.length > limit) throw problem(400, 'Enter a question of up to ' + limit + ' characters.');
+  if (!settings.address || !settings.model || !['omlx', ...Object.keys(protocols)].includes(settings.provider)) {
     return { modelConfigured: false };
   }
   const address = normalizeAddress(settings.address);
-  const pin = await pinFor({}, settings, address);
-  const messages = [
-    { role: 'system', content: settings.systemPrompt || 'You are a Reachy Mini assistant. Give a concise, helpful spoken answer.' },
-    { role: 'user', content: prompt }
-  ];
   try {
+    if (settings.provider !== 'ollama') {
+      const connection = options.connection || await nativeConnection(settings, { signal: options.signal });
+      if (connection) {
+        const model = connection.capabilities.models.find(candidate => candidate.id === settings.model);
+        if (!model?.chat) throw problem(409, 'The selected oMLX chat model is unavailable. Refresh the model list.');
+        if (options.schema) return await structuredAnswer(connection, prompt, options.schema, options);
+        return await researchAnswer(connection.provider, connection.capabilities, connection.settings, { ...options, question: prompt });
+      }
+    }
+    if (options.schema || options.content) throw problem(409, 'Choose a compatible oMLX model to use this input.');
+    const pin = await pinFor({}, settings, address);
+    const messages = [
+      { role: 'system', content: settings.systemPrompt || 'You are a Reachy Mini assistant. Give a concise, helpful spoken answer.' },
+      ...(options.history || []), { role: 'user', content: prompt }
+    ];
     const { data } = await request(address, protocols[settings.provider].chat, pin, {
-      model: settings.model, messages, stream: false,
-      ...(settings.provider === 'ollama' ? { options: { num_predict: 192 } } : { max_tokens: 192 })
-    }, 14000);
+      signal: options.signal, timeout: 14000,
+      data: {
+        model: settings.model, messages, stream: false,
+        ...(settings.provider === 'ollama' ? { options: { num_predict: 192 } } : { max_tokens: 192 })
+      }
+    });
     const answer = text(settings.provider === 'ollama' ? data.message?.content : data.choices?.[0]?.message?.content);
-    if (!answer) throw new Error('Empty model response');
+    if (!answer) throw problem(502, 'The selected local model did not return an answer.');
+    options.onEvent?.('delta', { text: answer });
     return { modelConfigured: true, answer: answer.slice(0, 2400) };
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted || error.status) throw error;
+    if (error.response?.status === 401 || error.response?.status === 403) {
+      throw problem(401, 'The selected model server rejected its API key.');
+    }
     throw problem(502, 'The selected local model did not return an answer.');
   }
 }
 
-module.exports = { normalizeAddress, discoverModels, publicSettings, prepareSettings, answerQuestion };
+module.exports = { normalizeAddress, discoverModels, publicSettings, prepareSettings, answerQuestion, nativeConnection, structuredAnswer };

@@ -15,6 +15,7 @@ const { createSafetyPolicy, id, normal } = require('./appleHome/catalog');
 const { SiriCommandService, controlLightTargets, problem } = require('./siriCommandService');
 const { matchingTargets } = require('./reachyTargetMatching');
 const localModel = require('./reachyLocalModelService');
+const latestAnswers = new Map();
 
 const lightActions = new Set(['turn_on', 'turn_off', 'set_brightness']);
 const actions = {
@@ -181,7 +182,36 @@ async function streamReply(device, input, signal) {
   return elevenLabsService.streamRealtimeSpeech(reply, voiceId, { signal });
 }
 
-async function invoke(device, input) {
+function nativeTools(device) {
+  return [{
+    spec: {
+      type: 'function',
+      function: {
+        name: 'homebrain_list',
+        description: 'Look up eligible HomeBrain devices, scenes, or workflows. This only reads their status and names.',
+        parameters: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            kind: { type: 'string', enum: ['device', 'scene', 'workflow'] },
+            name: { type: 'string', maxLength: 120 },
+            room: { type: 'string', maxLength: 120 },
+            onOnly: { type: 'boolean' }
+          }
+        }
+      }
+    },
+    run: query => invoke(device, { ...query, operation: 'list' })
+  }];
+}
+
+function latestAnswer(device) {
+  const answer = latestAnswers.get(id(device));
+  if (answer?.expires > Date.now()) return answer.result;
+  latestAnswers.delete(id(device));
+  return null;
+}
+
+async function invoke(device, input, options = {}) {
   const settings = settingsFor(device);
   if (settings.enabled !== true) throw problem(403, 'Conversation tools are disabled for this Reachy.');
   if (!input || typeof input !== 'object' || Array.isArray(input)
@@ -194,7 +224,17 @@ async function invoke(device, input) {
   const operation = input.operation;
   let output;
   if (operation === 'ask') {
-    output = await localModel.answerQuestion(input.question, settings);
+    output = await localModel.answerQuestion(input.question, settings, { ...options, voice: true, registeredTools: nativeTools(device) });
+    if (output.modelConfigured && !options.signal?.aborted) {
+      if (latestAnswers.size >= 64) latestAnswers.delete(latestAnswers.keys().next().value);
+      latestAnswers.set(id(device), {
+        expires: Date.now() + 30 * 60 * 1000,
+        result: {
+          recordedAt: new Date().toISOString(), answer: output.answer,
+          sources: output.sources || [], research: output.research, metrics: output.metrics
+        }
+      });
+    }
   } else if (operation === 'command_status') {
     output = await runner.get(device, input.requestId);
   } else if (operation === 'list') {
@@ -226,4 +266,4 @@ async function invoke(device, input) {
   return output;
 }
 
-module.exports = { settingsFor, saveSettings, invoke, buildTargets, matchingTargets, streamReply };
+module.exports = { settingsFor, saveSettings, invoke, buildTargets, matchingTargets, streamReply, nativeTools, latestAnswer };

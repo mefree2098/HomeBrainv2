@@ -44,8 +44,9 @@ test('local model destinations accept private addresses and reject external and 
   assert.equal(localModel.normalizeAddress('fd00::1'), 'http://[fd00::1]:11434');
   assert.equal(localModel.normalizeAddress('127.0.0.1:1234'), 'http://127.0.0.1:1234');
   assert.equal(localModel.normalizeAddress('192.168.2.81:80'), 'http://192.168.2.81:80');
+  assert.equal(localModel.normalizeAddress('http://models.local:8000/omlx'), 'http://models.local:8000/omlx');
   for (const address of ['8.8.8.8', '169.254.169.254', 'http://[::ffff:169.254.169.254]',
-    'http://user@127.0.0.1', '192.168.0.1/api/tags', 'https://example.test']) {
+    'http://user@127.0.0.1', '192.168.0.1/api/../tags', 'https://127.0.0.1/path?key=secret']) {
     assert.throws(() => localModel.normalizeAddress(address), { status: 400 });
   }
 });
@@ -79,7 +80,7 @@ test('selects a discovered model, keeps the PIN private, and sends the saved pro
   assert.deepEqual(await localModel.answerQuestion('Hello', settings), {
     modelConfigured: true, answer: 'A short spoken answer.'
   });
-  assert.deepEqual(calls.map(call => call.path), ['/api/tags', '/v1/models', '/v1/chat/completions']);
+  assert.deepEqual(calls.map(call => call.path), ['/api/tags', '/v1/models', '/openapi.json', '/v1/chat/completions']);
   const last = calls.at(-1);
   assert.equal(last.authorization, 'Bearer synthetic-key');
   assert.deepEqual(JSON.parse(last.body).messages, [

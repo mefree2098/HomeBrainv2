@@ -28,7 +28,7 @@ from .wake import MODEL_NAME, WakeVerifier
 
 LOGGER = logging.getLogger(__name__)
 ECHO_TAIL_SECONDS = 0.6
-REPLY_TIMEOUT_SECONDS = 32
+REPLY_TIMEOUT_SECONDS = 135
 
 
 def ready_chime() -> np.ndarray:
