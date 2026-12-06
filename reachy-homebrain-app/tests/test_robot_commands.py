@@ -86,24 +86,60 @@ def test_asymmetric_antenna_preset_uses_sdk_right_left_order(
     assert np.rad2deg(kwargs["antennas"]).tolist() == pytest.approx([5.0, 40.0])
 
 
-def test_conversation_antennas_yield_to_manual_motion_and_motor_disable(controller, robot):
+def test_conversation_motion_blends_with_tracking_and_yields_to_speech_and_manual_motion(
+    controller, robot,
+):
     backend = SimpleNamespace(motor_control_mode="enabled")
     robot.client.get_status = lambda *, wait: SimpleNamespace(backend_status=backend)
     robot.set_target_antenna_joint_positions = lambda angles: robot._record("conversation_antennas", angles)
+    robot.set_target = lambda **target: robot._record("conversation_pose", target)
+    robot.set_target_head_pose = lambda pose: robot._record("restore_head", pose)
+    base = np.eye(4)
+    base[:3, 3] = [0, 0, 0.025]
+    robot.get_current_head_pose = lambda: base
     controller.idle_motion_enabled = True
-    token, rest = controller.begin_conversation_antennas()
+    controller.tracking.request("explicit", 1.0)
+    token, rest = controller.begin_conversation_motion()
     assert controller.state()["motorMode"] == "enabled"
-    assert controller.set_conversation_antennas(token, rest + np.array([0.2, -0.2]))
-    assert robot.calls[-1][0] == "conversation_antennas"
-    assert robot.calls[-1][1] == pytest.approx([0.3, -0.3])
+    angles = rest + np.array([0.2, -0.2])
+    offset = (1.0, -3.2)
+    assert controller.set_conversation_motion(token, angles, offset)
+    assert robot.calls[-3:-1] == [("start_head_tracking", 0.0), ("start_head_tracking", 0.55)]
+    kind, target = robot.calls[-1]
+    assert kind == "conversation_pose"
+    assert not np.allclose(target["head"], base)
+    assert np.array_equal(target["head"][:3, 3], base[:3, 3])
+    assert target["antennas"] == pytest.approx([0.3, -0.3])
 
+    call_count = len(robot.calls)
+    assert controller.set_conversation_motion(token, None, offset)
+    assert len(robot.calls) == call_count + 1
+    assert controller.set_conversation_motion(token, None)
+    assert robot.calls[-2][0] == "restore_head"
+    assert np.array_equal(robot.calls[-2][1], base)
+    assert robot.calls[-1] == ("start_head_tracking", 1.0)
+    call_count = len(robot.calls)
+    assert controller.set_conversation_motion(token, None)
+    assert len(robot.calls) == call_count
+
+    assert controller.set_conversation_motion(token, None, offset)
     assert controller.execute_message(command("manual-antennas", "set_antennas"))["success"]
-    assert not controller.set_conversation_antennas(token, rest)
-    token, rest = controller.begin_conversation_antennas()
+    assert robot.calls[-3][0] == "restore_head"
+    assert robot.calls[-2] == ("start_head_tracking", 1.0)
+    assert not controller.set_conversation_motion(token, rest, offset)
+
+    token, rest = controller.begin_conversation_motion()
+    assert controller.set_conversation_motion(token, None, offset)
+    controller.end_conversation_motion(token)
+    assert robot.calls[-2][0] == "restore_head"
+    assert robot.calls[-1] == ("start_head_tracking", 1.0)
+    assert not controller.set_conversation_motion(token, rest, offset)
+
+    token, rest = controller.begin_conversation_motion()
     controller.admit_arrival(stop=True)
-    assert not controller.set_conversation_antennas(token, rest)
+    assert not controller.set_conversation_motion(token, rest, offset)
     backend.motor_control_mode = "disabled"
-    assert controller.begin_conversation_antennas() is None
+    assert controller.begin_conversation_motion() is None
 
 
 def test_body_yaw_is_clamped_to_homebrain_contract(controller: RobotController, robot: FakeRobot) -> None:

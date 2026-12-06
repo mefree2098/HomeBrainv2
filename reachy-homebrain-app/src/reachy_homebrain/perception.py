@@ -33,6 +33,7 @@ class TrackingCoordinator:
         self._camera_enabled = False
         self._owners: dict[str, float] = {}
         self._applied_weight: float | None = None
+        self._conversation_motion = False
 
     @property
     def active(self) -> bool:
@@ -59,11 +60,18 @@ class TrackingCoordinator:
             self._owners.pop(owner, None)
             self._reconcile()
 
+    def blend_conversation_motion(self, enabled: bool) -> None:
+        """Blend active face tracking with the conversation gesture."""
+        with self._lock:
+            self._conversation_motion = enabled
+            self._reconcile()
+
     def stop_all(self) -> None:
         """Clear every integration owner and stop the shared tracker for emergency stop."""
 
         with self._lock:
             self._owners.clear()
+            self._conversation_motion = False
             if self._applied_weight is None:
                 return
             stop = getattr(self.robot, "stop_head_tracking", None)
@@ -90,11 +98,16 @@ class TrackingCoordinator:
                     raise PerceptionError("active face tracking could not be stopped") from exc
             self._applied_weight = None
             return
+        if self._conversation_motion:
+            desired = min(desired, 0.55)
         if self._applied_weight == desired:
             return
         start = getattr(self.robot, "start_head_tracking", None)
         if not callable(start):
             raise PerceptionError("presence tracking is unavailable")
+        if self._conversation_motion and self._applied_weight is not None and self._applied_weight > desired:
+            # Clear the last full-strength aim. Reachy applies the new weight on its next face detection.
+            start(weight=0.0)
         start(weight=desired)
         self._applied_weight = desired
 
