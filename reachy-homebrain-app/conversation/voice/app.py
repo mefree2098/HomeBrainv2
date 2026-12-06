@@ -190,7 +190,9 @@ class WakeConversationClient(HomeBrainClient):
     def _confirm_candidate(self, candidate: WakeCandidate) -> None:
         self.wake_candidate = candidate
         self.confirmation = asyncio.create_task(
-            asyncio.to_thread(self.verifier.confirm, candidate.phrases, candidate.audio)
+            asyncio.to_thread(
+                self.verifier.confirm, candidate.phrases, candidate.audio, trained=candidate.trained,
+            )
         )
 
     async def _finish_confirmation(self, confirmed: WakeCheck, candidate: WakeCandidate) -> None:
@@ -206,8 +208,6 @@ class WakeConversationClient(HomeBrainClient):
             )
         elif follow_up is not None and not confirmed.rejected_greeting:
             await self._start_turn(follow_up, candidate.audio + following_pcm, acknowledged=False)
-        elif candidate.trained:
-            LOGGER.info("The local speech verifier rejected a trained wake candidate")
 
     async def _start_turn(self, phrase: str, pcm: bytes, *, acknowledged: bool, preroll: bytes = b"") -> None:
         if not self._accept_wake():

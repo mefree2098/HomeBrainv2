@@ -2,6 +2,7 @@
 
 import json
 from collections import deque
+from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
@@ -21,6 +22,8 @@ MAX_SILENCE_WAIT_BYTES = PCM_BYTES_PER_SECOND
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
 COMMAND_PRE_ROLL_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
+TRAINED_WAKE_LOOKBACK_SECONDS = 1.2
+MAX_WAKE_WORD_GAP_SECONDS = 0.40
 MODEL_NAME = "vosk-model-small-en-us-0.15"
 SIMILAR_PHRASES = (
     "hey anna", "hey henry", "hey hannah", "hey ann", "hey andrew",
@@ -128,7 +131,7 @@ class WakeVerifier:
         self.wait_for_silence = continuing_speech
         return WakeCandidate(phrases, audio, trained) if phrases else None
 
-    def confirm(self, phrases: tuple[str, ...], pcm: bytes) -> WakeCheck:
+    def confirm(self, phrases: tuple[str, ...], pcm: bytes, *, trained: bool = False) -> WakeCheck:
         # Let other greetings, similar names, and unknown speech win the
         # decode. A grammar with just the wake words forces false matches.
         candidates = {tuple(phrase.lower().split()): phrase for phrase in phrases}
@@ -140,18 +143,32 @@ class WakeVerifier:
             )))
         recognizer = self.recognizer_factory(self.model, SAMPLE_RATE, json.dumps(list(alternatives)))
         recognizer.SetWords(True)
-        completed = recognizer.AcceptWaveform(pcm)
-        result = json.loads(recognizer.Result() if completed else recognizer.FinalResult())
-        recognized = result.get("result", [])
-        for expected, phrase in candidates.items():
-            words = recognized[: len(expected)]
-            if tuple(word["word"] for word in words) == expected and all(
-                word["conf"] >= MIN_WORD_CONFIDENCE for word in words
-            ):
-                end = min(len(pcm), round(words[-1]["end"] * SAMPLE_RATE) * 2)
-                # Keep any command spoken in the same breath, after the wake phrase.
-                return WakeCheck(phrase, pcm[end:], preroll=pcm[max(0, end - COMMAND_PRE_ROLL_BYTES):end])
+        recognized = []
+        block_bytes = PCM_BYTES_PER_SECOND // 5
+        for start in range(0, len(pcm), block_bytes):
+            if recognizer.AcceptWaveform(pcm[start : start + block_bytes]):
+                recognized.extend(json.loads(recognizer.Result()).get("result", []))
+        recognized.extend(json.loads(recognizer.FinalResult()).get("result", []))
+        earliest_end = len(pcm) / PCM_BYTES_PER_SECOND - TRAINED_WAKE_LOOKBACK_SECONDS
         spoken = tuple(word["word"] for word in recognized)
+        # Trained detections can follow unrelated speech already in the local pre-roll.
+        # Keep the speech-only backup limited to the start of its captured utterance.
+        starts = range(len(recognized) - 1, -1, -1) if trained else (0,)
+        for start in starts:
+            for expected, phrase in candidates.items():
+                end_word = start + len(expected)
+                if spoken[start:end_word] != expected:
+                    continue
+                words = recognized[start:end_word]
+                if trained and words[-1]["end"] < earliest_end:
+                    continue
+                if any(word["conf"] < MIN_WORD_CONFIDENCE for word in words) or any(
+                    after["start"] - before["end"] > MAX_WAKE_WORD_GAP_SECONDS
+                    for before, after in pairwise(words)
+                ):
+                    continue
+                end = min(len(pcm), round(words[-1]["end"] * SAMPLE_RATE) * 2)
+                return WakeCheck(phrase, pcm[end:], preroll=pcm[max(0, end - COMMAND_PRE_ROLL_BYTES):end])
         rejected_greeting = any(
             candidate.startswith(("hey ", "hi ", "hello ", "okay "))
             and spoken[: len(candidate.split())] == tuple(candidate.split())
