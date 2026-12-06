@@ -11,7 +11,12 @@ import numpy as np
 from dotenv import load_dotenv
 from reachy_mini import ReachyMini
 from reachy_mini_conversation_app import app_lifecycle
-from reachy_mini_conversation_app.config import refresh_runtime_config_from_env, set_custom_profile, set_instance_path
+from reachy_mini_conversation_app.config import (
+    USER_PERSONALITIES_DIRNAME,
+    refresh_runtime_config_from_env,
+    set_custom_profile,
+    set_instance_path,
+)
 from reachy_mini_conversation_app.console import LocalStream
 from reachy_mini_conversation_app.main import resolve_instance_path
 from reachy_mini_conversation_app.moves import MovementManager
@@ -32,9 +37,11 @@ REPLY_TIMEOUT_SECONDS = 135
 
 
 def ready_chime() -> np.ndarray:
-    seconds = np.arange(1600) / SAMPLE_RATE
-    envelope = np.sin(np.pi * seconds / seconds[-1]) ** 2
-    return (2400 * envelope * np.sin(2 * np.pi * 740 * seconds)).astype(np.int16)
+    duration = 0.16
+    seconds = np.arange(round(duration * SAMPLE_RATE)) / SAMPLE_RATE
+    envelope = np.minimum(np.minimum(seconds / 0.012, (duration - seconds) / 0.035), 1.0)
+    phase = 2 * np.pi * (780 * seconds + 750 * seconds**2)
+    return (0.48 * envelope * np.sin(phase)).astype(np.float32)
 
 
 class WakeConversationClient(HomeBrainClient):
@@ -43,7 +50,9 @@ class WakeConversationClient(HomeBrainClient):
         self.verifier_path = verifier_path
         self.verifier: WakeVerifier | None = None
         self.handler = WakeSpeechHandler(
-            ToolDependencies(self.robot, MovementManager(current_robot=self.robot), instance_path=instance_path),
+            ToolDependencies(
+                self.robot, MovementManager(current_robot=self.robot), instance_path=instance_path
+            ),
             instance_path=instance_path,
         )
         self.handler.deps.homebrain_config = self.config
@@ -53,6 +62,7 @@ class WakeConversationClient(HomeBrainClient):
         self.rearm_at = 0.0
         self.confirmation: asyncio.Task[tuple[str, bytes] | None] | None = None
         self.following_audio = PcmRingBuffer(3 * SAMPLE_RATE * 2)
+        self.transcription_buffer = PcmRingBuffer(round(self.config.command_audio_max_s * SAMPLE_RATE * 2))
 
     async def _audio_loop(self, stop_event: Event) -> None:
         await self.authenticated.wait()
@@ -104,6 +114,7 @@ class WakeConversationClient(HomeBrainClient):
             self.confirmation.cancel()
             self.confirmation = None
         self.following_audio.clear()
+        self.transcription_buffer.clear()
         if self.verifier is not None:
             self.verifier.reset()
 
@@ -115,7 +126,6 @@ class WakeConversationClient(HomeBrainClient):
             and self._privacy["microphoneEnabled"]
             and self._privacy["wakeWordEnabled"]
             and self._wake_config_pending is None
-            and self.handler.connection is not None
         )
 
     async def _on_pcm(self, pcm: bytes) -> None:
@@ -159,7 +169,7 @@ class WakeConversationClient(HomeBrainClient):
         self.reply_deadline = self.capture_deadline + REPLY_TIMEOUT_SECONDS
         self.stats["wakeWordsDetected"] += 1
         LOGGER.info("Confirmed local wake phrase: %s", phrase)
-        await self.handler.output_queue.put_reply(ready_chime())
+        self.robot.media.push_audio_sample(ready_chime())
         await self._transcribe_pcm(trailing_pcm + following_pcm)
 
     async def _continue_turn(self, pcm: bytes, now: float) -> None:
@@ -167,9 +177,10 @@ class WakeConversationClient(HomeBrainClient):
         if not handler.command_ready and now < self.capture_deadline:
             await self._transcribe_pcm(pcm)
             return
-        if handler.command_ready and now < self.reply_deadline:
-            if handler.reply_task is None or not handler.reply_task.done() or handler.playback_pending_frames:
-                return
+        if handler.command_ready and now < self.reply_deadline and (
+            handler.reply_task is None or not handler.reply_task.done() or handler.playback_pending_frames
+        ):
+            return
         finished_reply = handler.reply_task is not None and handler.reply_task.done()
         handler.end_turn()
         self.rearm_at = max(now, handler.playback_until) + ECHO_TAIL_SECONDS
@@ -181,14 +192,20 @@ class WakeConversationClient(HomeBrainClient):
             await handler._restart_session()
 
     async def _transcribe_pcm(self, pcm: bytes) -> None:
-        if pcm:
-            await self.handler.receive((SAMPLE_RATE, np.frombuffer(pcm, dtype="<i2")))
+        self.transcription_buffer.append(pcm)
+        if self.handler.connection is not None and len(self.transcription_buffer):
+            buffered = self.transcription_buffer.snapshot()
+            self.transcription_buffer.clear()
+            await self.handler.receive((SAMPLE_RATE, np.frombuffer(buffered, dtype="<i2")))
 
 
 class HomeBrainConversationApp(HomeBrainReachyApp):
     """Take the normal managed app slot and release it for iOS control."""
 
     def run(self, reachy_mini: ReachyMini, stop_event: Event) -> None:
+        if not LOGGER.hasHandlers():
+            LOGGER.addHandler(logging.StreamHandler())
+        LOGGER.setLevel(logging.INFO)
         config_path = _default_config_path(self)
         instance_path = str(resolve_instance_path(self._get_instance_path().parent))
         set_instance_path(instance_path)
@@ -196,7 +213,7 @@ class HomeBrainConversationApp(HomeBrainReachyApp):
             refresh_runtime_config_from_env()
         load_startup_settings_into_runtime(instance_path)
         load_settings_into_runtime(instance_path)
-        set_custom_profile("homebrain")
+        set_custom_profile(f"{USER_PERSONALITIES_DIRNAME}/homebrain")
         app_lifecycle.initialize_tools_with_default_fallback(instance_path, LOGGER)
         app_lifecycle.wake_up_if_sleeping(reachy_mini, LOGGER)
         run_companion(

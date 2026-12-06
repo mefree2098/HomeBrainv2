@@ -40,7 +40,11 @@ async def invoke_tool(
 
 
 async def ask_local(
-    session: aiohttp.ClientSession, url: str, headers: dict[str, str], question: object, wake_word: str | None = None
+    session: aiohttp.ClientSession,
+    url: str,
+    headers: dict[str, str],
+    question: object,
+    wake_word: str | None = None,
 ) -> dict:
     payload = {"question": question}
     if wake_word:
@@ -63,7 +67,8 @@ async def ask_local(
                     if not isinstance(result, dict):
                         break
                     if event == "failed":
-                        return {"error": str(result.get("message") or "The local model could not answer.")[:300]}
+                        message = result.get("message") or "The local model could not answer."
+                        return {"error": str(message)[:300]}
                     if "modelConfigured" in result:
                         return result
                     break
@@ -113,7 +118,11 @@ class HomeBrain(Tool):
     async def __call__(self, deps: ToolDependencies, **kwargs: object) -> dict:
         wake_guard = getattr(deps, "homebrain_command_allowed", None)
         if wake_guard is not None and not wake_guard():
-            return {"error": "Wait for a transcribed request after the wake phrase."}
+            return {"error": "The managed app handles this request directly or is waiting for a command."}
+        return await self.request(deps, **kwargs)
+
+    @staticmethod
+    async def request(deps: ToolDependencies, **kwargs: object) -> dict:
         operation = kwargs.get("operation")
         if not isinstance(operation, str):
             return {"error": "Choose a HomeBrain operation."}

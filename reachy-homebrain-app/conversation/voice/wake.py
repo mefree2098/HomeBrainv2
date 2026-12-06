@@ -1,7 +1,10 @@
 """Confirm a wake-word candidate from the local microphone before sharing audio."""
 
 import json
+from collections import deque
 from pathlib import Path
+
+import numpy as np
 
 from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.wakeword import WakeWordRuntime
@@ -10,6 +13,11 @@ SAMPLE_RATE = 16000
 PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
 PRE_ROLL_BYTES = int(1.8 * PCM_BYTES_PER_SECOND)
 TAIL_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
+SILENCE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
+MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
+MAX_SEGMENT_BYTES = int(1.75 * PCM_BYTES_PER_SECOND)
+MAX_SILENCE_WAIT_BYTES = PCM_BYTES_PER_SECOND
+MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
 MODEL_NAME = "vosk-model-small-en-us-0.15"
 SIMILAR_PHRASES = (
@@ -29,33 +37,68 @@ class WakeVerifier:
         self.model = Model(str(model_path))
         self.recognizer_factory = KaldiRecognizer
         self.history = PcmRingBuffer(PRE_ROLL_BYTES + TAIL_BYTES)
-        self.candidates: set[str] = set()
-        self.tail_bytes_left = 0
+        self.recent_levels: deque[float] = deque(maxlen=32)
+        self.reset()
 
     def reset(self) -> None:
         self.history.clear()
-        self.candidates.clear()
         self.tail_bytes_left = 0
+        self.voiced_bytes = 0
+        self.silence_bytes = 0
+        self.segment_bytes = 0
+        self.wait_for_silence = False
+        self.pause_bytes = 0
+
+    def _voice_window_ready(self, pcm: bytes) -> bool:
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        rms = float(np.sqrt(np.mean(samples * samples)))
+        noise_floor = min(self.recent_levels, default=0.0)
+        self.recent_levels.append(rms)
+        voiced = rms >= max(MIN_RMS, noise_floor * 1.7)
+        self.silence_bytes = 0 if voiced else self.silence_bytes + len(pcm)
+        if self.wait_for_silence:
+            self.pause_bytes += len(pcm)
+            if self.silence_bytes >= SILENCE_BYTES or self.pause_bytes >= MAX_SILENCE_WAIT_BYTES:
+                self.wait_for_silence = False
+                self.pause_bytes = 0
+            return False
+        if voiced:
+            self.voiced_bytes += len(pcm)
+        if not self.voiced_bytes:
+            return False
+        self.segment_bytes += len(pcm)
+        if self.voiced_bytes < MIN_VOICE_BYTES and self.silence_bytes >= SILENCE_BYTES:
+            self.voiced_bytes = self.segment_bytes = 0
+            return False
+        return self.voiced_bytes >= MIN_VOICE_BYTES and (
+            self.silence_bytes >= SILENCE_BYTES or self.segment_bytes >= MAX_SEGMENT_BYTES
+        )
 
     def process(self, pcm: bytes, detector: WakeWordRuntime) -> tuple[tuple[str, ...], bytes] | None:
+        if not pcm:
+            return None
         self.history.append(pcm)
-        pending = bool(self.candidates)
-        for detection in detector.process_pcm(pcm):
-            first_word, _, name = detection.label.lower().partition(" ")
-            if first_word == "hey" and name.strip():
-                self.candidates.add(detection.label)
-        if not pending:
-            if self.candidates:
-                self.tail_bytes_left = TAIL_BYTES
+        voice_window_ready = self._voice_window_ready(pcm)
+        detections = detector.process_pcm(pcm)
+        if self.tail_bytes_left:
+            self.tail_bytes_left = max(0, self.tail_bytes_left - len(pcm))
+            ready = self.tail_bytes_left == 0
+        elif detections:
+            self.tail_bytes_left = TAIL_BYTES
+            ready = False
+        else:
+            ready = voice_window_ready
+        if not ready:
             return None
-
-        self.tail_bytes_left -= len(pcm)
-        if self.tail_bytes_left > 0:
-            return None
-        phrases = tuple(sorted(self.candidates))
+        phrases = tuple(
+            phrase for phrase in detector.health().get("models", ())
+            if phrase.lower().startswith("hey ") and phrase[4:].strip()
+        )
         audio = self.history.snapshot()
+        continuing_speech = self.silence_bytes < SILENCE_BYTES
         self.reset()
-        return phrases, audio
+        self.wait_for_silence = continuing_speech
+        return (phrases, audio) if phrases else None
 
     def confirm(self, phrases: tuple[str, ...], pcm: bytes) -> tuple[str, bytes] | None:
         # Let other greetings, similar names, and unknown speech win the
