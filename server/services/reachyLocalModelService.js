@@ -5,12 +5,66 @@ const { normalizeAddress, request, problem, text } = require('./localModelHttp')
 const { OmlxProvider, identify } = require('./omlxProvider');
 const { researchAnswer } = require('./omlxResearch');
 const native = require('./omlxSettings');
+const settingsService = require('./settingsService');
+const weatherService = require('./weatherService');
 
 const protocols = {
   ollama: { models: '/api/tags', chat: '/api/chat' },
   openai: { models: '/v1/models', chat: '/v1/chat/completions' }
 };
 const knownServers = new Map();
+const forecastPeriod = '(?:today|tomorrow|tonight|right now|this (?:morning|afternoon|evening|weekend))';
+const homeForecastSuffix = '(?: (?:like|here|outside|at home|(?:for )?' + forecastPeriod + '))*';
+const homeForecastQuestion = new RegExp(
+  "^(?:(?:(?:what|how)(?:'s| is)|tell me|give me|show me) )?(?:the )?(?:today's |tomorrow's )?" +
+  '(?:weather(?: forecast)?|forecast|(?:outdoor )?temperature)' + homeForecastSuffix + '$'
+);
+const homePrecipitationQuestion = new RegExp(
+  '^(?:will it|is it going to|is it) (?:rain(?:ing)?|snow(?:ing)?)' + homeForecastSuffix + '$'
+);
+const forecastFollowUp = new RegExp('^(?:and |what about |how about )?' + forecastPeriod + '$');
+
+function isHomeForecast(question) {
+  const normalized = voiceWords(question);
+  return homeForecastQuestion.test(normalized) || homePrecipitationQuestion.test(normalized);
+}
+
+function voiceWords(question) {
+  return text(question).toLowerCase().replace(/’/g, "'").replace(/[?.!]+$/, '').replace(/\s+/g, ' ')
+    .replace(/^please | please$/g, '');
+}
+
+async function homeVoiceContext(question, settings, options) {
+  const previousQuestion = options.history?.findLast(message => message.role === 'user')?.content;
+  const homeWeather = isHomeForecast(question)
+    || (forecastFollowUp.test(voiceWords(question)) && isHomeForecast(previousQuestion));
+  const [savedTimeZone, forecast] = await Promise.all([
+    settingsService.getSetting('timezone').catch(() => undefined),
+    homeWeather ? weatherService.fetchHomeVoiceWeather().catch(() => null) : undefined
+  ]);
+  const defaultTimeZone = native.settingsFor(settings.omlx).timezone;
+  let timeZone = forecast?.timezone || savedTimeZone || defaultTimeZone;
+  let clock;
+  try {
+    clock = new Intl.DateTimeFormat('en-US', { timeZone, dateStyle: 'full', timeStyle: 'short' });
+  } catch {
+    timeZone = defaultTimeZone;
+    clock = new Intl.DateTimeFormat('en-US', { timeZone, dateStyle: 'full', timeStyle: 'short' });
+  }
+  return {
+    homeWeather,
+    instructions: [
+      'Use the robot’s saved HomeBrain home as the default for “here” and “at home.” ' +
+        'Use a place explicitly named by the user for that question.',
+      'The current time at the HomeBrain home is ' + clock.format(new Date()) + ' (' + timeZone + ').',
+      homeWeather && (forecast
+        ? 'This is the current HomeBrain forecast for the saved home. Use these figures for the requested time ' +
+          'and use the timestamps to distinguish today from tomorrow. Say when a requested fact is missing. ' +
+          JSON.stringify(forecast)
+        : 'The saved HomeBrain forecast is unavailable. Say that and avoid guessing the weather.')
+    ].filter(Boolean).join('\n\n')
+  };
+}
 
 function normalizePin(value) {
   if (typeof value !== 'string' || value.length > 256 || !/^[!-~]*$/.test(value.trim())) {
@@ -186,19 +240,25 @@ async function answerQuestion(question, settings, options = {}) {
   }
   const address = normalizeAddress(settings.address);
   try {
+    const homeContext = options.voice ? await homeVoiceContext(prompt, settings, options) : undefined;
     if (settings.provider !== 'ollama') {
       const connection = options.connection || await nativeConnection(settings, { signal: options.signal });
       if (connection) {
         const model = connection.capabilities.models.find(candidate => candidate.id === settings.model);
         if (!model?.chat) throw problem(409, 'The selected oMLX chat model is unavailable. Refresh the model list.');
         if (options.schema) return await structuredAnswer(connection, prompt, options.schema, options);
-        return await researchAnswer(connection.provider, connection.capabilities, connection.settings, { ...options, question: prompt });
+        return await researchAnswer(connection.provider, connection.capabilities, connection.settings, {
+          ...options, homeContext, question: prompt
+        });
       }
     }
     if (options.schema || options.content) throw problem(409, 'Choose a compatible oMLX model to use this input.');
     const pin = await pinFor({}, settings, address);
     const messages = [
-      { role: 'system', content: settings.systemPrompt || 'You are a Reachy Mini assistant. Give a concise, helpful spoken answer.' },
+      { role: 'system', content: [
+        settings.systemPrompt || 'You are a Reachy Mini assistant. Give a concise, helpful spoken answer.',
+        homeContext?.instructions
+      ].filter(Boolean).join('\n\n') },
       ...(options.history || []), { role: 'user', content: prompt }
     ];
     const { data } = await request(address, protocols[settings.provider].chat, pin, {

@@ -15,6 +15,7 @@ const { createSafetyPolicy, id, normal } = require('./appleHome/catalog');
 const { SiriCommandService, controlLightTargets, problem } = require('./siriCommandService');
 const { matchingTargets } = require('./reachyTargetMatching');
 const localModel = require('./reachyLocalModelService');
+const weatherService = require('./weatherService');
 const latestAnswers = new Map();
 
 const lightActions = new Set(['turn_on', 'turn_off', 'set_brightness']);
@@ -201,6 +202,17 @@ function nativeTools(device) {
       }
     },
     run: query => invoke(device, { ...query, operation: 'list' })
+  }, {
+    spec: {
+      type: 'function',
+      function: {
+        name: 'homebrain_weather',
+        description: 'Read current conditions, forecast, and local time zone for the robot’s saved HomeBrain home. ' +
+          'Use for local weather or weather-dependent advice. This tool covers the saved home only.',
+        parameters: { type: 'object', additionalProperties: false, properties: {} }
+      }
+    },
+    run: () => weatherService.fetchHomeVoiceWeather()
   }];
 }
 
