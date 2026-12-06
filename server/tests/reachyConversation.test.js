@@ -1,6 +1,14 @@
 const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const test = require('node:test');
+const Device = require('../models/Device');
+const DeviceGroup = require('../models/DeviceGroup');
+const Scene = require('../models/Scene');
+const Workflow = require('../models/Workflow');
+const Receipt = require('../models/ReachyConversationCommand');
+const devices = require('../services/deviceService');
+const events = require('../services/eventStreamService');
 const localModel = require('../services/reachyLocalModelService');
 const conversation = require('../services/reachyConversationService');
 const credentials = require('../services/workflowCredentialService');
@@ -70,7 +78,62 @@ test('enables only explicitly selected enrolled devices and lists only eligible 
       { _id: 'outside', name: 'Webhook', enabled: true, actions: [{ type: 'http_request', target: 'local' }] }
     ]
   });
-  assert.deepEqual(new Set(targets.map(target => target.id)), new Set(['light', 'desk', 'desk-flow']));
+  assert.deepEqual(new Set(targets.map(target => target.id)), new Set(['light', 'office', 'desk', 'desk-flow']));
   assert.equal(conversation.matchingTargets(targets, { kind: 'device', onOnly: true })[0].name, 'Desk Light');
-  assert.equal(conversation.matchingTargets(targets, { kind: 'device', name: 'desk', room: 'Office' }).length, 0);
+  assert.equal(conversation.matchingTargets(targets, { kind: 'device', name: 'desk', room: 'Office' })[0].id, 'light');
+});
+
+test('resolves natural room phrases to the right lights and clarifies ambiguous names', () => {
+  const devices = [
+    { _id: 'main', type: 'light', name: 'Living Room', room: 'Unassigned', status: true },
+    { _id: 'fan', type: 'light', name: 'Living Room Fan', room: 'Unassigned', status: false },
+    { _id: 'desk', type: 'light', name: 'Desk Light', room: 'Office', status: true },
+    { _id: 'shelf', type: 'light', name: 'Shelf Lamp', room: 'Office', status: false },
+    { _id: 'another-desk', type: 'light', name: 'Desk Light', room: 'Workshop', status: true },
+    { _id: 'office-switch', type: 'switch', name: 'Sound System', room: 'Office', status: true }
+  ];
+  const targets = conversation.buildTargets({ devices, scenes: [], workflows: [] });
+  const matches = (name, extra = {}) =>
+    conversation.matchingTargets(targets, { kind: 'device', operation: 'turn_off', name, ...extra });
+
+  assert.deepEqual(matches('the living room lights').map(target => target.id), ['main']);
+  assert.deepEqual(matches('lights in the living room', { room: 'Living Room' }).map(target => target.id), ['main']);
+  assert.deepEqual(matches('Living Room', { room: 'Living Room' }).map(target => target.id), ['main']);
+  assert.deepEqual(matches('office desk lamp', { room: 'Office' }).map(target => target.id), ['desk']);
+  assert.deepEqual(matches('desk lamp').map(target => target.id).sort(), ['another-desk', 'desk']);
+  assert.deepEqual(matches('the office lights').map(target => [target.kind, target.members]), [['room', ['desk', 'shelf']]]);
+  assert.deepEqual(matches('lights', { room: 'Office', operation: 'list', onOnly: true }).map(target => target.id), ['desk']);
+  assert.deepEqual(matches('the living room chandelier'), []);
+});
+
+test('a room command dispatches to its eligible lights and records a partial failure', async t => {
+  const inventory = [
+    { _id: 'desk', type: 'light', name: 'Desk Lamp', room: 'Office' },
+    { _id: 'shelf', type: 'light', name: 'Shelf Lamp', room: 'Office' },
+    { _id: 'other', type: 'light', name: 'Other Lamp', room: 'Bedroom' },
+    { _id: 'siren', type: 'switch', name: 'Siren', room: 'Office', properties: { supportsSirenSound: true } }
+  ];
+  const lean = items => ({ lean: async () => items });
+  t.mock.method(devices, 'getAllDevices', async () => inventory);
+  t.mock.method(Device, 'find', () => ({ select: () => lean(inventory) }));
+  for (const Model of [DeviceGroup, Scene, Workflow]) t.mock.method(Model, 'find', () => lean([]));
+  t.mock.method(Receipt.collection, 'createIndex', async () => {});
+  t.mock.method(Receipt, 'findById', () => lean(null));
+  t.mock.method(Receipt, 'create', async () => {});
+  t.mock.method(events, 'publishSafe', async () => {});
+  let complete;
+  const finished = new Promise(resolve => { complete = resolve; });
+  t.mock.method(Receipt, 'updateOne', async (_filter, update) => complete(update.$set));
+  const control = t.mock.method(devices, 'controlDevice', async id => {
+    if (id === 'shelf') throw new Error('Unreachable in test');
+  });
+
+  const accepted = await conversation.invoke({ _id: 'robot', settings: { reachy: { conversation: { enabled: true } } } },
+    { operation: 'turn_off', kind: 'device', name: 'lights in the office', requestId: randomUUID() });
+  assert.equal(accepted.state, 'running');
+  const receipt = await finished;
+  assert.equal(receipt.state, 'failed');
+  assert.match(receipt.message, /Only 1 of 2 lights responded/);
+  assert.deepEqual(control.mock.calls.map(call => call.arguments.slice(0, 2)).sort(),
+    [['desk', 'turn_off'], ['shelf', 'turn_off']]);
 });
