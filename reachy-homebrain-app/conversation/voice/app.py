@@ -28,7 +28,7 @@ from .wake import MODEL_NAME, WakeVerifier
 
 LOGGER = logging.getLogger(__name__)
 ECHO_TAIL_SECONDS = 0.6
-REPLY_TIMEOUT_SECONDS = 32
+REPLY_TIMEOUT_SECONDS = 135
 
 
 def ready_chime() -> np.ndarray:
@@ -174,6 +174,8 @@ class WakeConversationClient(HomeBrainClient):
         handler.end_turn()
         self.rearm_at = max(now, handler.playback_until) + ECHO_TAIL_SECONDS
         self._clear_wake_history()
+        if self.wake_word is not None:
+            self.wake_word.resume()
         if not finished_reply and handler.connection is not None:
             # Discard a partial utterance or late transcription before the next wake.
             await handler._restart_session()

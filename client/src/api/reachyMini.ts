@@ -276,7 +276,93 @@ export interface ReachyConversationSettings {
   provider: string
   systemPrompt: string
   pinSaved: boolean
+  omlx: OmlxSettings
 }
+
+export interface OmlxSettings {
+  webSearchMode: "auto" | "always" | "disabled"
+  toolCalling: boolean
+  approvedMcp: string[]
+  timezone: string
+  timeoutMs: number
+  generation: {
+    thinking?: boolean
+    reasoningEffort?: "low" | "medium" | "high"
+    stop?: string[]
+    [name: string]: boolean | string | string[] | number | undefined
+  }
+  research: {
+    searchResults: number
+    maxRounds: number
+    maxCalls: number
+    concurrent: number
+    webTimeoutMs: number
+    pageChars: number
+    cacheSeconds: number
+  }
+  models: { embedding: string; reranker: string; transcription: string; speech: string }
+  allowAttachmentSearch: boolean
+}
+
+export interface OmlxCapabilities {
+  version: string | null
+  health: string
+  capabilities: Record<string, { state: "supported" | "verified" | "unknown" | "unsupported" | "unavailable" }>
+  models: Array<{
+    id: string
+    type: string
+    vision: boolean
+    video: boolean
+    audio: boolean
+    chat: boolean
+    loaded: boolean
+    thinking: boolean | null
+    realtimeTranscription: boolean
+    contextWindow: number | null
+  }>
+  mcp: {
+    servers: Array<{ name: string; state: string; tools: number }>
+    tools: Array<{ name: string; server: string; description: string; readOnly?: boolean }>
+  }
+  generationOptions: string[]
+  chatFields: string[]
+  performance: { loadedModels: number; memoryBytes: number | null; memoryLimit: number | null }
+}
+
+export interface ReachyResearchSource {
+  id: number
+  title: string
+  url: string
+  finalUrl?: string
+  snippet?: string
+  publishedAt?: string
+  retrieved?: boolean
+}
+
+export interface ReachyResearchActivity {
+  tool: string
+  state: "started" | "completed" | "failed"
+  count?: number
+  url?: string
+  message?: string
+  name?: string
+}
+
+export interface ReachyResearchAnswer {
+  modelConfigured?: boolean
+  answer: string
+  sources?: ReachyResearchSource[]
+  activity?: ReachyResearchActivity[]
+  recordedAt?: string
+  structured?: unknown
+  attachments?: Array<{ name?: string; indexedSections?: number; retrievedSections?: number; librarySections?: number }>
+  research?: { performed: boolean; searched: boolean; pages: number; limited: boolean }
+  metrics?: { durationMs: number; tokens?: number }
+}
+
+export type ReachyAttachment = { name: string; data: string } | { url: string }
+export type ReachyResearchMessage = { role: "user" | "assistant"; content: string }
+export type ReachyLibraryDocument = { id: string; name: string; embeddingModel: string; sections: number; updatedAt: string }
 
 function conversationPath(id: string) {
   return `/api/reachy-mini/${encodeURIComponent(id)}/conversation`
@@ -294,7 +380,7 @@ export async function getReachyConversationSettings(id: string, signal?: AbortSi
 export async function discoverReachyConversationModels(id: string, input: { address: string; pin?: string }) {
   try {
     const { data } = await api.post(`${conversationPath(id)}/models`, input)
-    return data as { address: string; provider: string; models: string[] }
+    return data as { address: string; provider: string; models: string[]; capabilities?: OmlxCapabilities }
   } catch (error) {
     throw apiError(error, "Unable to discover local models")
   }
@@ -302,13 +388,103 @@ export async function discoverReachyConversationModels(id: string, input: { addr
 
 export async function saveReachyConversationSettings(
   id: string,
-  input: Pick<ReachyConversationSettings, "enabled" | "address" | "model" | "systemPrompt"> & { pin?: string }
+  input: Pick<ReachyConversationSettings, "enabled" | "address" | "model" | "systemPrompt" | "omlx"> & { pin?: string }
 ): Promise<ReachyConversationSettings> {
   try {
     const { data } = await api.put(`${conversationPath(id)}/settings`, input)
     return (data as { settings: ReachyConversationSettings }).settings
   } catch (error) {
     throw apiError(error, "Unable to save Conversation settings")
+  }
+}
+
+export async function getOmlxCapabilities(id: string, signal?: AbortSignal, refresh = false): Promise<OmlxCapabilities> {
+  const { data } = await api.get(conversationPath(id) + "/capabilities", { signal, params: { refresh } })
+  return data.capabilities
+}
+
+export async function getLatestReachyAnswer(id: string, signal?: AbortSignal): Promise<ReachyResearchAnswer | null> {
+  const { data } = await api.get(conversationPath(id) + "/latest", { signal })
+  return data.result
+}
+
+export async function runOmlxDiagnostic(id: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  const { data } = await api.post(conversationPath(id) + "/diagnostics", input, { signal })
+  return data.result
+}
+
+export async function getReachyLibrary(id: string, signal?: AbortSignal): Promise<ReachyLibraryDocument[]> {
+  const { data } = await api.get(conversationPath(id) + "/library", { signal })
+  return data.documents
+}
+
+export async function indexReachyFile(id: string, file: ReachyAttachment, signal?: AbortSignal): Promise<ReachyLibraryDocument> {
+  const { data } = await api.post(conversationPath(id) + "/library", { file }, { signal })
+  return data.document
+}
+
+export async function removeReachyFile(id: string, fileId: string) {
+  await api.delete(conversationPath(id) + "/library/" + encodeURIComponent(fileId))
+}
+
+export async function previewReachyConversation(
+  id: string,
+  input: {
+    question: string
+    history?: ReachyResearchMessage[]
+    attachments?: ReachyAttachment[]
+    useLibrary?: boolean
+    allowAttachmentSearch?: boolean
+    schema?: unknown
+  },
+  signal: AbortSignal,
+  onText: (text: string) => void,
+  onResearch: (activity: ReachyResearchActivity) => void
+): Promise<ReachyResearchAnswer> {
+  const { data } = await api.post(conversationPath(id) + "/preview", input, {
+    signal, adapter: "fetch", responseType: "stream", transformResponse: [value => value],
+    headers: { Accept: "text/event-stream" }
+  })
+  const stream = data as ReadableStream<Uint8Array>
+  if (typeof stream?.getReader !== "function") throw new Error("The local model did not open a response stream.")
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let pending = ""
+  let answer = ""
+  try {
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      pending += decoder.decode(chunk.value, { stream: true })
+      if (pending.length > 400_000) throw new Error("The local model returned a response that was too large.")
+      const events = pending.split("\n\n")
+      pending = events.pop() || ""
+      for (const event of events) {
+        const lines = event.split("\n")
+        const type = lines.find(line => line.startsWith("event: "))?.slice(7)
+        const payload = lines.find(line => line.startsWith("data: "))?.slice(6)
+        if (!type || !payload) continue
+        const entry = JSON.parse(payload)
+        if (type === "reset") {
+          answer = ""
+          onText(answer)
+        } else if (type === "delta") {
+          answer += entry.text
+          onText(answer)
+        } else if (type === "research") {
+          onResearch(entry)
+        } else if (type === "failed") {
+          throw new Error(entry.message || "The local model could not answer.")
+        } else if (type === "result") {
+          if (!entry.modelConfigured) throw new Error("Save a local model before asking a question.")
+          return entry as ReachyResearchAnswer
+        }
+      }
+    }
+    throw new Error("The local model disconnected before finishing.")
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }
 

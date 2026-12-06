@@ -39,6 +39,39 @@ async def invoke_tool(
         return body
 
 
+async def ask_local(
+    session: aiohttp.ClientSession, url: str, headers: dict[str, str], question: object, wake_word: str | None = None
+) -> dict:
+    payload = {"question": question}
+    if wake_word:
+        payload["wakeWord"] = wake_word
+    async with session.post(
+        f"{url}/ask",
+        headers={**headers, "Accept": "text/event-stream"},
+        json=payload,
+        allow_redirects=False,
+    ) as response:
+        if response.status != 404:
+            if response.status != 200 or not response.content_type.startswith("text/event-stream"):
+                return {"error": "HomeBrain could not start the local answer."}
+            event = ""
+            async for line in response.content:
+                if line.startswith(b"event: "):
+                    event = line[7:].decode().strip()
+                if line.startswith(b"data: ") and event in {"result", "failed"}:
+                    result = json.loads(line[6:])
+                    if not isinstance(result, dict):
+                        break
+                    if event == "failed":
+                        return {"error": str(result.get("message") or "The local model could not answer.")[:300]}
+                    if "modelConfigured" in result:
+                        return result
+                    break
+            return {"error": "The local model disconnected before returning an answer."}
+    # Older paired hubs still support the original JSON tool route.
+    return await invoke_tool(session, url, headers, {"operation": "ask", "question": question})
+
+
 class HomeBrain(Tool):
     name = "homebrain"
     description = (
@@ -94,8 +127,15 @@ class HomeBrain(Tool):
                 kwargs["question"] = transcript
             if operation in CONTROL_OPERATIONS:
                 kwargs["requestId"] = str(uuid4())
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=17)) as session:
-                body = await invoke_tool(session, url, config.auth_headers(), kwargs)
+            timeout = aiohttp.ClientTimeout(total=135 if operation == "ask" else 17)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                if operation == "ask":
+                    body = await ask_local(
+                        session, url, config.auth_headers(), kwargs.get("question"),
+                        getattr(deps, "homebrain_wake_word", None),
+                    )
+                else:
+                    body = await invoke_tool(session, url, config.auth_headers(), kwargs)
                 if body.get("state") == "running" and operation in CONTROL_OPERATIONS:
                     # Poll only the retained receipt. Never replay a physical action.
                     for _ in range(3):

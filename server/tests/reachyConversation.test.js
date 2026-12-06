@@ -39,13 +39,29 @@ test('real-time speech uses the active voice for an enrolled full wake phrase', 
   assert.equal(stream.mock.callCount(), 2);
 });
 
+test('voice follow-ups carry recent context for the same robot, model, and wake phrase', async (t) => {
+  const device = {
+    _id: 'voice-context-fixture', supportedWakeWords: ['Hey Anna', 'Hey Henry'],
+    settings: { reachy: { conversation: { enabled: true, address: 'http://127.0.0.1:8000', model: 'fixture' } } }
+  };
+  const answer = t.mock.method(localModel, 'answerQuestion', async question => ({ modelConfigured: true, answer: 'About ' + question }));
+  await conversation.invoke(device, { operation: 'ask', question: 'Quartz' }, { wakeWord: 'Hey Anna' });
+  await conversation.invoke(device, { operation: 'ask', question: 'Where is it found?' }, { wakeWord: 'Hey Anna' });
+  await conversation.invoke(device, { operation: 'ask', question: 'What were we discussing?' }, { wakeWord: 'Hey Henry' });
+  assert.deepEqual(answer.mock.calls[1].arguments[2].history, [
+    { role: 'user', content: 'Quartz' }, { role: 'assistant', content: 'About Quartz' }
+  ]);
+  assert.deepEqual(answer.mock.calls[2].arguments[2].history, []);
+});
+
 test('local model destinations accept private addresses and reject external and metadata addresses', () => {
   assert.equal(localModel.normalizeAddress('192.168.2.81'), 'http://192.168.2.81:11434');
   assert.equal(localModel.normalizeAddress('fd00::1'), 'http://[fd00::1]:11434');
   assert.equal(localModel.normalizeAddress('127.0.0.1:1234'), 'http://127.0.0.1:1234');
   assert.equal(localModel.normalizeAddress('192.168.2.81:80'), 'http://192.168.2.81:80');
+  assert.equal(localModel.normalizeAddress('http://models.local:8000/omlx'), 'http://models.local:8000/omlx');
   for (const address of ['8.8.8.8', '169.254.169.254', 'http://[::ffff:169.254.169.254]',
-    'http://user@127.0.0.1', '192.168.0.1/api/tags', 'https://example.test']) {
+    'http://user@127.0.0.1', '192.168.0.1/api/../tags', 'https://127.0.0.1/path?key=secret']) {
     assert.throws(() => localModel.normalizeAddress(address), { status: 400 });
   }
 });
@@ -79,7 +95,7 @@ test('selects a discovered model, keeps the PIN private, and sends the saved pro
   assert.deepEqual(await localModel.answerQuestion('Hello', settings), {
     modelConfigured: true, answer: 'A short spoken answer.'
   });
-  assert.deepEqual(calls.map(call => call.path), ['/api/tags', '/v1/models', '/v1/chat/completions']);
+  assert.deepEqual(calls.map(call => call.path), ['/api/tags', '/v1/models', '/openapi.json', '/v1/chat/completions']);
   const last = calls.at(-1);
   assert.equal(last.authorization, 'Bearer synthetic-key');
   assert.deepEqual(JSON.parse(last.body).messages, [

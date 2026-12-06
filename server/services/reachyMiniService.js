@@ -1474,7 +1474,9 @@ class ReachyMiniService {
 
   async updateSettings(deviceId, input) {
     const device = await this.getRobot(deviceId);
-    const supportedWakeWords = input?.supportedWakeWords;
+    if (!isRecord(input)) throw createServiceError('settings must be an object');
+    const { supportedWakeWords, ...robotSettings } = input;
+    const patch = normalizeSafeSettings(robotSettings, { mergeDefaults: false });
     if (supportedWakeWords !== undefined) {
       if (!Array.isArray(supportedWakeWords) || !supportedWakeWords.length || supportedWakeWords.length > 8
         || supportedWakeWords.some(phrase => (
@@ -1489,7 +1491,6 @@ class ReachyMiniService {
     }
     const reachy = getReachySettings(device);
     const current = normalizeSafeSettings(reachy.safeSettings || {}, { mergeDefaults: true });
-    const patch = normalizeSafeSettings(input, { mergeDefaults: false });
     const safeSettings = normalizeSafeSettings({ ...current, ...patch }, { mergeDefaults: true });
     const state = { ...(isRecord(reachy.state) ? reachy.state : {}) };
     if (!safeSettings.cameraEnabled || !safeSettings.presenceDetectionEnabled) {

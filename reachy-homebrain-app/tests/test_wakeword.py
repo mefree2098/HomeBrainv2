@@ -81,6 +81,44 @@ def test_openwakeword_detection_and_debounce(tmp_path) -> None:
     assert detector.process_pcm(frame)[0].confidence == 0.9
 
 
+def test_detector_advances_the_speech_tail_even_when_the_next_frame_is_quiet(tmp_path) -> None:
+    calls = []
+
+    class Model:
+        def predict(self, frame):
+            calls.append(bool(np.any(frame)))
+            return {"hey_anna": 0.9 if not calls[-1] else 0}
+
+    asset = WakeWordModelAsset("Hey Anna", "hey-anna", tmp_path / "hey-anna.onnx", 0.55)
+    detector = OpenWakeWordDetector([asset], model_factory=lambda **_kwargs: Model())
+    silence = bytes(FRAME_SAMPLES * 2)
+    speech = np.full(FRAME_SAMPLES, 1000, dtype="<i2").tobytes()
+    assert detector.process_pcm(silence) == []
+    assert detector.process_pcm(speech) == []
+    assert detector.process_pcm(silence)[0].label == "Hey Anna"
+    assert calls == [False, True, False]
+
+
+def test_detector_passes_cached_feature_paths_to_openwakeword(tmp_path) -> None:
+    paths = (
+        ("melspec_model_path", str(tmp_path / "melspectrogram.onnx")),
+        ("embedding_model_path", str(tmp_path / "embedding_model.onnx")),
+    )
+    parameters = {}
+
+    def capture(**kwargs):
+        parameters.update(kwargs)
+        return object()
+
+    asset = WakeWordModelAsset("Hey Anna", "hey-anna", tmp_path / "hey-anna.onnx", 0.55, paths)
+    OpenWakeWordDetector([asset], model_factory=capture)
+    assert parameters == {
+        "wakeword_models": [str(asset.path)],
+        "inference_framework": "onnx",
+        **dict(paths),
+    }
+
+
 def test_detector_suspend_and_resume(tmp_path) -> None:
     class Model:
         def predict(self, _frame):
