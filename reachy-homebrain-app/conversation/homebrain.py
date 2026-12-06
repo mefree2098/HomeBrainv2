@@ -43,7 +43,7 @@ class HomeBrain(Tool):
     name = "homebrain"
     description = (
         "Use for HomeBrain light and switch status or control, scenes, and workflows. "
-        "Use ask for a general question so Kenzie's configured local model can answer it. "
+        "Use ask for a general question so the configured local model can answer it. "
         "A running action has started and has no confirmed result yet."
     )
     parameters_schema: ClassVar[dict] = {
@@ -86,6 +86,9 @@ class HomeBrain(Tool):
             if not config.device_token or not config.http_base_url.startswith("https://"):
                 return {"error": "Pair Reachy with an HTTPS HomeBrain server first."}
             url = f"{config.http_base_url}/api/reachy-mini/{config.device_id}/conversation"
+            transcript = getattr(deps, "homebrain_transcript", None)
+            if operation == "ask" and isinstance(transcript, str) and transcript.strip():
+                kwargs["question"] = transcript
             if operation in CONTROL_OPERATIONS:
                 kwargs["requestId"] = str(uuid4())
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=17)) as session:
