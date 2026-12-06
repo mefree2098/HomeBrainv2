@@ -2,7 +2,12 @@ from threading import Lock
 
 import pytest
 
-from reachy_homebrain.conversation.wake import PCM_BYTES_PER_SECOND, WakeVerifier, spoken_stop_command
+from reachy_homebrain.conversation.wake import (
+    PCM_BYTES_PER_SECOND,
+    WakeCheck,
+    WakeVerifier,
+    spoken_stop_command,
+)
 
 
 @pytest.mark.parametrize(
@@ -49,6 +54,25 @@ def test_incomplete_stop_waits_for_a_pause():
     assert verifier.confirm_interruption(pcm, (), complete=True).stop
     assert spoken_stop_command("Anna, please stop talking.")
     assert not spoken_stop_command("Who said shut up?")
+
+
+def test_verified_wake_phrase_starts_a_fresh_turn_during_a_reply():
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    verifier._recognize = lambda _pcm: [
+        {"word": "hey", "conf": 0.99, "start": 0.0},
+        {"word": "henry", "conf": 0.99, "start": 0.2},
+    ]
+    pcm = bytes(24_000)
+    phrases = ("Hey Anna", "Hey Henry")
+    wake = WakeCheck("Hey Henry", b"command audio")
+    verifier.confirm = lambda _phrases, _audio: wake
+
+    interruption = verifier.confirm_interruption(pcm, (), phrases=phrases)
+    assert interruption.wake == wake
+    assert not interruption.stop
+    assert verifier.confirm_interruption(pcm, ("Say Hey Henry to begin.",), phrases=phrases) is None
+    verifier.confirm = lambda _phrases, _audio: WakeCheck(None)
+    assert verifier.confirm_interruption(pcm, (), phrases=phrases).wake is None
 
 
 def test_reused_decoder_returns_timestamps_relative_to_each_capture():

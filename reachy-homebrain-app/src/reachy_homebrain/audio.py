@@ -98,6 +98,15 @@ class PcmRingBuffer:
         with self._lock:
             return b"".join(self._chunks)
 
+    def append_until_full(self, chunk: bytes | bytearray | memoryview) -> None:
+        """Buffer an utterance without discarding its beginning when full."""
+        with self._lock:
+            available = self.max_bytes - self._size
+            data = bytes(chunk[:available])
+            if data:
+                self._chunks.append(data)
+                self._size += len(data)
+
     def clear(self) -> None:
         with self._lock:
             self._chunks.clear()

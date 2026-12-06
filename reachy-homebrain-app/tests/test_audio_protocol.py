@@ -27,6 +27,14 @@ def test_ring_buffer_keeps_exact_tail() -> None:
     assert ring.snapshot() == b"cdefg"
 
 
+def test_command_buffer_keeps_utterance_onset_when_full() -> None:
+    ring = PcmRingBuffer(8)
+    ring.append_until_full(b"turn")
+    ring.append_until_full(b" on lights")
+    ring.append_until_full(b" again")
+    assert ring.snapshot() == b"turn on "
+
+
 def test_nested_and_flat_server_command_fixtures_round_trip() -> None:
     nested = {
         "type": "robot_command",

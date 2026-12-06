@@ -223,6 +223,15 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.deps.homebrain_command_allowed = lambda: self.command_ready and not self.direct_request
         self.deps.homebrain_on_research = self._start_research_ack
 
+    @property
+    def has_pending_tool_call(self) -> bool:
+        return bool(self._in_flight_tool_calls)
+
+    async def restart_after_flush(self) -> None:
+        # The app already cleared its speaker. Reconnecting must preserve the next wake chime.
+        self._playback_interrupted = True
+        await self._restart_session()
+
     def begin_turn(self, wake_word: str, *, follow_up: bool = False) -> None:
         self.reply_wake_word = wake_word
         self.deps.homebrain_wake_word = wake_word

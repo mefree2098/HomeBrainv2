@@ -66,11 +66,6 @@ def matches_playback(words: list[str], replies: tuple[str, ...]) -> bool:
     return False
 
 
-class Interruption(NamedTuple):
-    audio: bytes
-    stop: bool
-
-
 class InterruptionCandidate(NamedTuple):
     audio: bytes
     complete: bool
@@ -81,6 +76,12 @@ class WakeCheck(NamedTuple):
     trailing: bytes = b""
     rejected_greeting: bool = False
     preroll: bytes = b""
+
+
+class Interruption(NamedTuple):
+    audio: bytes
+    stop: bool
+    wake: WakeCheck | None = None
 
 
 class WakeCandidate(NamedTuple):
@@ -174,15 +175,19 @@ class WakeVerifier:
             ready = voice_window_ready
         if not ready:
             return None
-        phrases = tuple(
-            phrase for phrase in detector.health().get("models", ())
-            if phrase.lower().startswith("hey ") and phrase[4:].strip()
-        )
+        phrases = self.configured_phrases(detector)
         audio = self.history.snapshot()
         continuing_speech = self.silence_bytes < SILENCE_BYTES
         self.reset()
         self.wait_for_silence = continuing_speech
         return WakeCandidate(phrases, audio, trained) if phrases else None
+
+    @staticmethod
+    def configured_phrases(detector: WakeWordRuntime) -> tuple[str, ...]:
+        return tuple(
+            phrase for phrase in detector.health().get("models", ())
+            if phrase.lower().startswith("hey ") and phrase[4:].strip()
+        )
 
     def interruption_candidate(self, pcm: bytes, threshold: float) -> InterruptionCandidate | None:
         self.history.append(pcm)
@@ -203,7 +208,7 @@ class WakeVerifier:
         return None
 
     def confirm_interruption(
-        self, pcm: bytes, replies: tuple[str, ...], complete: bool = True
+        self, pcm: bytes, replies: tuple[str, ...], complete: bool = True, phrases: tuple[str, ...] = ()
     ) -> Interruption | None:
         words = self._recognize(pcm)
         if not words or sum(word["conf"] >= MIN_WORD_CONFIDENCE for word in words) * 3 < len(words) * 2:
@@ -221,7 +226,9 @@ class WakeVerifier:
         if not stop and len(words) == 1 and transcript not in {"why", "when", "where", "how", "what", "who"}:
             return None
         start = round(words[0]["start"] * SAMPLE_RATE) * 2
-        return Interruption(pcm[max(0, start - COMMAND_PRE_ROLL_BYTES):], stop)
+        audio = pcm[max(0, start - COMMAND_PRE_ROLL_BYTES):]
+        wake = self.confirm(phrases, audio) if not stop and phrases else None
+        return Interruption(audio, stop, wake if wake and wake.phrase else None)
 
     def _recognize(self, pcm: bytes, grammar: list[str] | None = None) -> list[dict]:
         if grammar is not None:

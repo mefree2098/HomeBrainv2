@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reachy-homebrain-app"
-version = "0.1.9"
+version = "0.1.10"
 description = "Secure Reachy Mini Wireless companion app for HomeBrain"
 readme = "README.md"
 requires-python = ">=3.11"
