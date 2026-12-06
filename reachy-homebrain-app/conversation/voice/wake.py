@@ -92,17 +92,17 @@ class WakeVerifier:
             self.silence_bytes >= SILENCE_BYTES or self.segment_bytes >= MAX_SEGMENT_BYTES
         )
 
-    def voiced_frames(self, pcm: bytes) -> np.ndarray:
+    def command_threshold(self) -> float:
+        floor = float(np.quantile(tuple(self.recent_levels), 0.4)) if self.recent_levels else 0.0
+        return max(MIN_RMS, min(0.045, floor * 1.9))
+
+    def voiced_frames(self, pcm: bytes, threshold: float) -> np.ndarray:
         frame_samples = SAMPLE_RATE // 50
         samples = np.frombuffer(pcm, dtype="<i2")
         frame_count = len(samples) // frame_samples
         frames = samples[: frame_count * frame_samples].reshape(-1, frame_samples).astype(np.float32) / 32768
         rms = np.sqrt(np.mean(frames * frames, axis=1))
-        floor = min(self.recent_levels, default=0.0)
-        return rms >= max(MIN_RMS, floor * 1.7)
-
-    def command_started(self, pcm: bytes, *, minimum_frames: int = 2) -> bool:
-        return bool(np.count_nonzero(self.voiced_frames(pcm)[1:]) >= minimum_frames)
+        return rms >= threshold
 
     def process(self, pcm: bytes, detector: WakeWordRuntime) -> WakeCandidate | None:
         if not pcm:

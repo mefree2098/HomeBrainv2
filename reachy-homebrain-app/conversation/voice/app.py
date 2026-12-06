@@ -37,6 +37,9 @@ FOLLOW_UP_SECONDS = 6.0
 MAX_CHIME_WAIT_BYTES = int(0.25 * PCM_BYTES_PER_SECOND)
 TRANSCRIPTION_FRAME_BYTES = int(0.08 * PCM_BYTES_PER_SECOND)
 TRANSCRIPTION_END_SILENCE = bytes(int(0.65 * PCM_BYTES_PER_SECOND))
+SPEECH_FRAME_BYTES = PCM_BYTES_PER_SECOND // 50
+MIN_COMMAND_VOICE_FRAMES = 8
+COMMAND_PAUSE_FRAMES = 32
 REPLY_TIMEOUT_SECONDS = 135
 
 
@@ -72,8 +75,10 @@ class WakeConversationClient(HomeBrainClient):
         self.transcription_buffer = PcmRingBuffer(round(self.config.command_audio_max_s * SAMPLE_RATE * 2))
         self.wake_command_audio = PcmRingBuffer(3 * PCM_BYTES_PER_SECOND)
         self.wake_command_preroll: bytes | None = None
-        self.recent_command_audio = PcmRingBuffer(int(0.32 * PCM_BYTES_PER_SECOND))
-        self.command_speech_heard = False
+        self.command_level_buffer = bytearray()
+        self.command_threshold = 0.0
+        self.command_voice_frames = 0
+        self.command_quiet_frames = 0
         self.capture_flushed = False
         self.capture_reported = False
         self.chime_done_at = 0.0
@@ -132,7 +137,7 @@ class WakeConversationClient(HomeBrainClient):
         self.transcription_buffer.clear()
         self.wake_command_audio.clear()
         self.wake_command_preroll = None
-        self.recent_command_audio.clear()
+        self.command_level_buffer.clear()
         self.wake_candidate = None
         self.follow_up = None
         self.follow_up_voice = None
@@ -214,7 +219,9 @@ class WakeConversationClient(HomeBrainClient):
             return
         self.follow_up = None
         self.handler.begin_turn(phrase, follow_up=not acknowledged)
-        self.command_speech_heard = False
+        self.command_threshold = self.verifier.command_threshold()
+        self.command_voice_frames = 0
+        self.command_quiet_frames = 0
         self.capture_flushed = False
         self.capture_reported = False
         self.chime_done_at = 0.0
@@ -238,7 +245,7 @@ class WakeConversationClient(HomeBrainClient):
     async def _start_wake_command(self, pcm: bytes) -> None:
         self.wake_command_audio.append(pcm)
         audio = self.wake_command_audio.snapshot()
-        voiced = self.verifier.voiced_frames(audio)
+        voiced = self.verifier.voiced_frames(audio, self.command_threshold)
         paused = len(voiced) >= 3 and not voiced[-3:].any()
         command_started = np.count_nonzero(voiced[1:]) >= 10
         if not command_started and not paused and len(audio) < MAX_CHIME_WAIT_BYTES:
@@ -262,14 +269,10 @@ class WakeConversationClient(HomeBrainClient):
                 await self._start_wake_command(pcm)
             else:
                 await self._transcribe_pcm(pcm)
+            if self.command_quiet_frames >= COMMAND_PAUSE_FRAMES:
+                await self._finish_capture()
             return
-        if (
-            not handler.command_ready and not self.capture_flushed
-            and self.command_speech_heard and handler.connection is not None
-        ):
-            self.capture_flushed = True
-            self.capture_deadline = now + 2.5
-            await self._transcribe_pcm(TRANSCRIPTION_END_SILENCE)
+        if not handler.command_ready and await self._finish_capture():
             return
         if handler.command_ready and not self.capture_reported:
             LOGGER.info("Transcription completed for %s", handler.reply_wake_word)
@@ -298,18 +301,43 @@ class WakeConversationClient(HomeBrainClient):
             # Discard a partial utterance or late transcription before the next wake.
             await handler._restart_session()
 
+    async def _finish_capture(self) -> bool:
+        if (
+            self.handler.command_ready or self.capture_flushed or self.handler.connection is None
+            or self.command_voice_frames < MIN_COMMAND_VOICE_FRAMES
+        ):
+            return False
+        self.capture_flushed = True
+        LOGGER.info("Closing local capture after speech")
+        await self._transcribe_pcm(TRANSCRIPTION_END_SILENCE)
+        self.capture_deadline = time.monotonic() + 2.5
+        return True
+
+    def _measure_command_audio(self, pcm: bytes) -> None:
+        self.command_level_buffer.extend(pcm)
+        usable = len(self.command_level_buffer) // SPEECH_FRAME_BYTES * SPEECH_FRAME_BYTES
+        if not usable:
+            return
+        audio = bytes(self.command_level_buffer[:usable])
+        del self.command_level_buffer[:usable]
+        voiced = self.verifier.voiced_frames(audio, self.command_threshold)
+        voiced_indexes = np.flatnonzero(voiced)
+        if len(voiced_indexes):
+            self.command_voice_frames += len(voiced_indexes)
+            self.command_quiet_frames = len(voiced) - int(voiced_indexes[-1]) - 1
+        else:
+            self.command_quiet_frames += len(voiced)
+            if (
+                self.command_voice_frames < MIN_COMMAND_VOICE_FRAMES
+                and self.command_quiet_frames >= COMMAND_PAUSE_FRAMES
+            ):
+                self.command_voice_frames = 0
+
     async def _transcribe_pcm(self, pcm: bytes) -> None:
         if not self._accept_wake() or self.handler.reply_wake_word is None:
             return
-        if (
-            not self.command_speech_heard
-            and not self.capture_flushed
-            and time.monotonic() > self.chime_done_at
-        ):
-            self.recent_command_audio.append(pcm)
-            self.command_speech_heard = self.verifier.command_started(
-                self.recent_command_audio.snapshot(), minimum_frames=6
-            )
+        if not self.capture_flushed and time.monotonic() > self.chime_done_at:
+            self._measure_command_audio(pcm)
         self.transcription_buffer.append(pcm)
         if self.handler.connection is not None and len(self.transcription_buffer):
             buffered = self.transcription_buffer.snapshot()
