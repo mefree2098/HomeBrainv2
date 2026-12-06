@@ -2,7 +2,9 @@
 
 import json
 from collections import deque
+from itertools import pairwise
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -19,12 +21,34 @@ MAX_SEGMENT_BYTES = int(1.75 * PCM_BYTES_PER_SECOND)
 MAX_SILENCE_WAIT_BYTES = PCM_BYTES_PER_SECOND
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
+MIN_STOP_WORD_CONFIDENCE = 0.80
+COMMAND_PRE_ROLL_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
+TRAINED_WAKE_LOOKBACK_SECONDS = 1.2
+MAX_WAKE_WORD_GAP_SECONDS = 0.40
 MODEL_NAME = "vosk-model-small-en-us-0.15"
 SIMILAR_PHRASES = (
     "hey anna", "hey henry", "hey hannah", "hey ann", "hey andrew",
     "hey anthony", "hey emma", "hey on a", "hey harry", "hey heather",
     "hey terry", "hey harvey", "hey hank",
 )
+
+
+def spoken_stop_command(text: str) -> bool:
+    phrase = " ".join(text.casefold().translate(str.maketrans(",.!?", "    ")).split())
+    return phrase.removeprefix("please ").removesuffix(" please") in {"stop listening", "shut up"}
+
+
+class WakeCheck(NamedTuple):
+    phrase: str | None
+    trailing: bytes = b""
+    rejected_greeting: bool = False
+    preroll: bytes = b""
+
+
+class WakeCandidate(NamedTuple):
+    phrases: tuple[str, ...]
+    audio: bytes
+    trained: bool
 
 
 class WakeVerifier:
@@ -49,12 +73,13 @@ class WakeVerifier:
         self.wait_for_silence = False
         self.pause_bytes = 0
 
-    def _voice_window_ready(self, pcm: bytes) -> bool:
+    def _voice_window_ready(self, pcm: bytes, threshold: float | None = None) -> bool:
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
         rms = float(np.sqrt(np.mean(samples * samples)))
-        noise_floor = min(self.recent_levels, default=0.0)
-        self.recent_levels.append(rms)
-        voiced = rms >= max(MIN_RMS, noise_floor * 1.7)
+        if threshold is None:
+            threshold = max(MIN_RMS, min(self.recent_levels, default=0.0) * 1.7)
+            self.recent_levels.append(rms)
+        voiced = rms >= threshold
         self.silence_bytes = 0 if voiced else self.silence_bytes + len(pcm)
         if self.wait_for_silence:
             self.pause_bytes += len(pcm)
@@ -74,13 +99,26 @@ class WakeVerifier:
             self.silence_bytes >= SILENCE_BYTES or self.segment_bytes >= MAX_SEGMENT_BYTES
         )
 
-    def process(self, pcm: bytes, detector: WakeWordRuntime) -> tuple[tuple[str, ...], bytes] | None:
+    def command_threshold(self) -> float:
+        floor = float(np.quantile(tuple(self.recent_levels), 0.4)) if self.recent_levels else 0.0
+        return max(MIN_RMS, min(0.045, floor * 1.9))
+
+    def voiced_frames(self, pcm: bytes, threshold: float) -> np.ndarray:
+        frame_samples = SAMPLE_RATE // 50
+        samples = np.frombuffer(pcm, dtype="<i2")
+        frame_count = len(samples) // frame_samples
+        frames = samples[: frame_count * frame_samples].reshape(-1, frame_samples).astype(np.float32) / 32768
+        rms = np.sqrt(np.mean(frames * frames, axis=1))
+        return rms >= threshold
+
+    def process(self, pcm: bytes, detector: WakeWordRuntime) -> WakeCandidate | None:
         if not pcm:
             return None
         self.history.append(pcm)
         voice_window_ready = self._voice_window_ready(pcm)
         detections = detector.process_pcm(pcm)
-        if self.tail_bytes_left:
+        trained = bool(self.tail_bytes_left)
+        if trained:
             self.tail_bytes_left = max(0, self.tail_bytes_left - len(pcm))
             ready = self.tail_bytes_left == 0
         elif detections:
@@ -98,9 +136,39 @@ class WakeVerifier:
         continuing_speech = self.silence_bytes < SILENCE_BYTES
         self.reset()
         self.wait_for_silence = continuing_speech
-        return (phrases, audio) if phrases else None
+        return WakeCandidate(phrases, audio, trained) if phrases else None
 
-    def confirm(self, phrases: tuple[str, ...], pcm: bytes) -> tuple[str, bytes] | None:
+    def stop_candidate(self, pcm: bytes, threshold: float) -> bytes | None:
+        self.history.append(pcm)
+        if not self._voice_window_ready(pcm, threshold):
+            return None
+        paused = self.silence_bytes >= SILENCE_BYTES
+        audio = self.history.snapshot() if paused else None
+        self.reset()
+        self.wait_for_silence = not paused
+        return audio
+
+    def confirm_stop(self, pcm: bytes) -> bool:
+        words = self._recognize(pcm)
+        return spoken_stop_command(" ".join(word["word"] for word in words)) and all(
+            word["conf"] >= MIN_STOP_WORD_CONFIDENCE for word in words
+        )
+
+    def _recognize(self, pcm: bytes, grammar: list[str] | None = None) -> list[dict]:
+        args = (self.model, SAMPLE_RATE)
+        if grammar is not None:
+            args += (json.dumps(grammar),)
+        recognizer = self.recognizer_factory(*args)
+        recognizer.SetWords(True)
+        recognized = []
+        block_bytes = PCM_BYTES_PER_SECOND // 5
+        for start in range(0, len(pcm), block_bytes):
+            if recognizer.AcceptWaveform(pcm[start : start + block_bytes]):
+                recognized.extend(json.loads(recognizer.Result()).get("result", []))
+        recognized.extend(json.loads(recognizer.FinalResult()).get("result", []))
+        return recognized
+
+    def confirm(self, phrases: tuple[str, ...], pcm: bytes, *, trained: bool = False) -> WakeCheck:
         # Let other greetings, similar names, and unknown speech win the
         # decode. A grammar with just the wake words forces false matches.
         candidates = {tuple(phrase.lower().split()): phrase for phrase in phrases}
@@ -110,16 +178,30 @@ class WakeVerifier:
             alternatives.update(dict.fromkeys((
                 " ".join(expected), name, f"hi {name}", f"hello {name}", f"okay {name}",
             )))
-        recognizer = self.recognizer_factory(self.model, SAMPLE_RATE, json.dumps(list(alternatives)))
-        recognizer.SetWords(True)
-        completed = recognizer.AcceptWaveform(pcm)
-        result = json.loads(recognizer.Result() if completed else recognizer.FinalResult())
-        for expected, phrase in candidates.items():
-            words = result.get("result", [])[: len(expected)]
-            if tuple(word["word"] for word in words) == expected and all(
-                word["conf"] >= MIN_WORD_CONFIDENCE for word in words
-            ):
+        recognized = self._recognize(pcm, list(alternatives))
+        earliest_end = len(pcm) / PCM_BYTES_PER_SECOND - TRAINED_WAKE_LOOKBACK_SECONDS
+        spoken = tuple(word["word"] for word in recognized)
+        # Trained detections can follow unrelated speech already in the local pre-roll.
+        # Keep the speech-only backup limited to the start of its captured utterance.
+        starts = range(len(recognized) - 1, -1, -1) if trained else (0,)
+        for start in starts:
+            for expected, phrase in candidates.items():
+                end_word = start + len(expected)
+                if spoken[start:end_word] != expected:
+                    continue
+                words = recognized[start:end_word]
+                if trained and words[-1]["end"] < earliest_end:
+                    continue
+                if any(word["conf"] < MIN_WORD_CONFIDENCE for word in words) or any(
+                    after["start"] - before["end"] > MAX_WAKE_WORD_GAP_SECONDS
+                    for before, after in pairwise(words)
+                ):
+                    continue
                 end = min(len(pcm), round(words[-1]["end"] * SAMPLE_RATE) * 2)
-                # Keep any command spoken in the same breath, after the wake phrase.
-                return phrase, pcm[end:]
-        return None
+                return WakeCheck(phrase, pcm[end:], preroll=pcm[max(0, end - COMMAND_PRE_ROLL_BYTES):end])
+        rejected_greeting = any(
+            candidate.startswith(("hey ", "hi ", "hello ", "okay "))
+            and spoken[: len(candidate.split())] == tuple(candidate.split())
+            for candidate in alternatives
+        )
+        return WakeCheck(None, rejected_greeting=rejected_greeting)

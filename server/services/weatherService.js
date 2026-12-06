@@ -1065,10 +1065,84 @@ async function resolveWeatherLocation({ latitude, longitude, address, label }) {
   throw new Error('No weather location is configured. Add an address in Settings or choose a custom/auto weather source.');
 }
 
+function readForecast(location) {
+  return readThroughWeatherCache(forecastCache, {
+    kind: PERSISTED_WEATHER_CACHE_KIND_FORECAST,
+    key: buildForecastCacheKey(location),
+    recoveryKeys: buildRecoveryCacheKeys(location, PERSISTED_WEATHER_CACHE_KIND_FORECAST),
+    ttlMs: FORECAST_CACHE_TTL_MS,
+    staleIfErrorMs: FORECAST_STALE_IF_ERROR_MS,
+    loader: async () => {
+      const response = await axios.get('https://api.open-meteo.com/v1/forecast', {
+        params: {
+          latitude: location.latitude,
+          longitude: location.longitude,
+          current: [
+            'temperature_2m',
+            'relative_humidity_2m',
+            'apparent_temperature',
+            'is_day',
+            'precipitation',
+            'weather_code',
+            'wind_speed_10m'
+          ].join(','),
+          daily: [
+            'weather_code',
+            'temperature_2m_max',
+            'temperature_2m_min',
+            'precipitation_probability_max',
+            'sunrise',
+            'sunset'
+          ].join(','),
+          hourly: [
+            'temperature_2m',
+            'precipitation_probability',
+            'weather_code',
+            'wind_speed_10m'
+          ].join(','),
+          temperature_unit: 'fahrenheit',
+          wind_speed_unit: 'mph',
+          precipitation_unit: 'inch',
+          timezone: 'auto',
+          forecast_hours: MAX_WEATHER_CHART_HOURS
+        },
+        timeout: 10000
+      });
+
+      return response.data;
+    }
+  });
+}
+
+async function fetchHomeVoiceWeather() {
+  const location = await resolveWeatherLocation({});
+  const { value, updatedAt } = await readForecast(location);
+  const { current, fetchedAt } = createWeatherPayload(value, null, location, updatedAt);
+  const daily = value?.daily || {};
+  const dates = Array.isArray(daily.time) ? daily.time.slice(0, 7) : [];
+  const days = dates.map((date, index) => ({
+    date,
+    condition: describeWeatherCode(daily.weather_code?.[index]).label,
+    highF: toNumber(daily.temperature_2m_max?.[index]),
+    lowF: toNumber(daily.temperature_2m_min?.[index]),
+    precipitationChance: toNumber(daily.precipitation_probability_max?.[index])
+  }));
+  return {
+    location: location.name,
+    timezone: value?.timezone || location.timezone,
+    fetchedAt,
+    current: {
+      condition: current.condition,
+      temperatureF: current.temperatureF,
+      feelsLikeF: current.apparentTemperatureF,
+      windSpeedMph: current.windSpeedMph
+    },
+    days
+  };
+}
+
 async function buildDashboardWeatherPayload(location, options = {}) {
-  const forecastCacheKey = buildForecastCacheKey(location);
   const airQualityCacheKey = buildAirQualityCacheKey(location);
-  const forecastRecoveryKeys = buildRecoveryCacheKeys(location, PERSISTED_WEATHER_CACHE_KIND_FORECAST);
   const airQualityRecoveryKeys = buildRecoveryCacheKeys(location, PERSISTED_WEATHER_CACHE_KIND_AIR_QUALITY);
   const tempestStation = Object.prototype.hasOwnProperty.call(options, 'tempestStation')
     ? options.tempestStation
@@ -1078,62 +1152,10 @@ async function buildDashboardWeatherPayload(location, options = {}) {
     : await getWeatherIndoorAirSnapshot();
   const includeModuleTelemetry = parseBooleanFlag(options.includeModuleTelemetry);
 
-  const forecastPromise = (async () => {
-    try {
-      return await readThroughWeatherCache(forecastCache, {
-        kind: PERSISTED_WEATHER_CACHE_KIND_FORECAST,
-        key: forecastCacheKey,
-        recoveryKeys: forecastRecoveryKeys,
-        ttlMs: FORECAST_CACHE_TTL_MS,
-        staleIfErrorMs: FORECAST_STALE_IF_ERROR_MS,
-        loader: async () => {
-          const response = await axios.get('https://api.open-meteo.com/v1/forecast', {
-            params: {
-              latitude: location.latitude,
-              longitude: location.longitude,
-              current: [
-                'temperature_2m',
-                'relative_humidity_2m',
-                'apparent_temperature',
-                'is_day',
-                'precipitation',
-                'weather_code',
-                'wind_speed_10m'
-              ].join(','),
-              daily: [
-                'weather_code',
-                'temperature_2m_max',
-                'temperature_2m_min',
-                'precipitation_probability_max',
-                'sunrise',
-                'sunset'
-              ].join(','),
-              hourly: [
-                'temperature_2m',
-                'precipitation_probability',
-                'weather_code',
-                'wind_speed_10m'
-              ].join(','),
-              temperature_unit: 'fahrenheit',
-              wind_speed_unit: 'mph',
-              precipitation_unit: 'inch',
-              timezone: 'auto',
-              forecast_hours: MAX_WEATHER_CHART_HOURS
-            },
-            timeout: 10000
-          });
-
-          return response.data;
-        }
-      });
-    } catch (error) {
-      if (!tempestStation) {
-        throw error;
-      }
-
-      return null;
-    }
-  })();
+  const forecastPromise = readForecast(location).catch(error => {
+    if (!tempestStation) throw error;
+    return null;
+  });
 
   const airQualityPromise = readThroughWeatherCache(airQualityCache, {
     kind: PERSISTED_WEATHER_CACHE_KIND_AIR_QUALITY,
@@ -1307,6 +1329,7 @@ module.exports = {
   createWeatherPayload,
   compactWeatherDashboardPayload,
   describeWeatherCode,
+  fetchHomeVoiceWeather,
   fetchDashboardWeather,
   fetchWeatherDashboard,
   normalizeCoordinates,

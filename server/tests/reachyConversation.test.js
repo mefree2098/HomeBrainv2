@@ -14,6 +14,9 @@ const conversation = require('../services/reachyConversationService');
 const credentials = require('../services/workflowCredentialService');
 const acknowledgments = require('../services/voiceAcknowledgmentService');
 const elevenLabs = require('../services/elevenLabsService');
+const settingsService = require('../services/settingsService');
+const weatherService = require('../services/weatherService');
+const omlxSettings = require('../services/omlxSettings');
 
 test('real-time speech uses the active voice for an enrolled full wake phrase', async (t) => {
   const device = {
@@ -52,6 +55,47 @@ test('voice follow-ups carry recent context for the same robot, model, and wake 
     { role: 'user', content: 'Quartz' }, { role: 'assistant', content: 'About Quartz' }
   ]);
   assert.deepEqual(answer.mock.calls[2].arguments[2].history, []);
+});
+
+test('the saved HomeBrain forecast grounds voice replies without a public web search', async (t) => {
+  t.mock.method(settingsService, 'getSetting', async () => 'America/Denver');
+  const fetchWeather = t.mock.method(weatherService, 'fetchHomeVoiceWeather', async () => ({
+    location: 'Fixture City',
+    timezone: 'America/Denver',
+    current: { condition: 'Clear', temperatureF: 46 }
+  }));
+  const capabilities = {
+    models: [{ id: 'fixture', chat: true }],
+    capabilities: { search: { state: 'available' } },
+    mcp: { tools: [] }
+  };
+  const settings = { address: 'http://127.0.0.1:8000', provider: 'omlx', model: 'fixture' };
+  const calls = [];
+  const connection = {
+    capabilities,
+    settings: { ...omlxSettings.settingsFor({ webSearchMode: 'always' }), model: 'fixture' },
+    provider: {
+      async chat(messages, _settings, _capabilities, options) {
+        calls.push({ prompt: messages[0].content, tools: options.tools });
+        return { message: { content: 'It is 46 degrees and clear.' } };
+      }
+    }
+  };
+  const question = 'What is the weather today?';
+  const options = { voice: true, connection };
+  assert.equal((await localModel.answerQuestion(question, settings, options)).research.performed, false);
+  await localModel.answerQuestion('And tomorrow?', settings, { ...options, history: [{ role: 'user', content: question }] });
+  assert.equal(fetchWeather.mock.callCount(), 2);
+  assert.equal(calls.length, 2);
+  for (const { prompt, tools } of calls) {
+    assert.match(prompt, /Fixture City.*"temperatureF":46/);
+    assert.match(prompt, /America\/Denver/);
+    assert.deepEqual(tools, []);
+  }
+  capabilities.capabilities.search.state = 'unsupported';
+  await localModel.answerQuestion('What is the weather today in Boston?', settings, options);
+  assert.equal(fetchWeather.mock.callCount(), 2);
+  assert.doesNotMatch(calls.at(-1).prompt, /Fixture City/);
 });
 
 test('local model destinations accept private addresses and reject external and metadata addresses', () => {

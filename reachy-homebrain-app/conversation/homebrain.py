@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
 from uuid import uuid4
@@ -45,6 +46,8 @@ async def ask_local(
     headers: dict[str, str],
     question: object,
     wake_word: str | None = None,
+    *,
+    on_research: Callable[[], None] | None = None,
 ) -> dict:
     payload = {"question": question}
     if wake_word:
@@ -62,10 +65,16 @@ async def ask_local(
             async for line in response.content:
                 if line.startswith(b"event: "):
                     event = line[7:].decode().strip()
-                if line.startswith(b"data: ") and event in {"result", "failed"}:
+                if line.startswith(b"data: ") and event in {"result", "failed", "research"}:
                     result = json.loads(line[6:])
                     if not isinstance(result, dict):
                         break
+                    if event == "research":
+                        if on_research and result.get("tool") == "web_search" and (
+                            result.get("state") == "started"
+                        ):
+                            on_research()
+                        continue
                     if event == "failed":
                         message = result.get("message") or "The local model could not answer."
                         return {"error": str(message)[:300]}
@@ -142,6 +151,7 @@ class HomeBrain(Tool):
                     body = await ask_local(
                         session, url, config.auth_headers(), kwargs.get("question"),
                         getattr(deps, "homebrain_wake_word", None),
+                        on_research=getattr(deps, "homebrain_on_research", None),
                     )
                 else:
                     body = await invoke_tool(session, url, config.auth_headers(), kwargs)
