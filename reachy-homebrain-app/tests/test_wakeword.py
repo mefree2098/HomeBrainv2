@@ -81,6 +81,26 @@ def test_openwakeword_detection_and_debounce(tmp_path) -> None:
     assert detector.process_pcm(frame)[0].confidence == 0.9
 
 
+def test_detector_passes_cached_feature_paths_to_openwakeword(tmp_path) -> None:
+    paths = (
+        ("melspec_model_path", str(tmp_path / "melspectrogram.onnx")),
+        ("embedding_model_path", str(tmp_path / "embedding_model.onnx")),
+    )
+    parameters = {}
+
+    def capture(**kwargs):
+        parameters.update(kwargs)
+        return object()
+
+    asset = WakeWordModelAsset("Hey Anna", "hey-anna", tmp_path / "hey-anna.onnx", 0.55, paths)
+    OpenWakeWordDetector([asset], model_factory=capture)
+    assert parameters == {
+        "wakeword_models": [str(asset.path)],
+        "inference_framework": "onnx",
+        **dict(paths),
+    }
+
+
 def test_detector_suspend_and_resume(tmp_path) -> None:
     class Model:
         def predict(self, _frame):

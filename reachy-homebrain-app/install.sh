@@ -100,11 +100,15 @@ fi
   --upgrade \
   "$SCRIPT_DIR"
 
-if ! "$PYTHON_BIN" -m pip install \
+if "$PYTHON_BIN" -m pip install \
   --disable-pip-version-check \
   --no-input \
   --upgrade \
   "${SCRIPT_DIR}[wakeword]"; then
+  if ! "$PYTHON_BIN" -c 'import sys; from reachy_homebrain.wakeword import install_feature_models; install_feature_models(sys.argv[1])' "$CONFIG_PATH"; then
+    command echo "WARNING: OpenWakeWord feature models were unavailable" >&2
+  fi
+else
   command echo "WARNING: wake-word dependencies were unavailable; app will report detector error until installed" >&2
 fi
 

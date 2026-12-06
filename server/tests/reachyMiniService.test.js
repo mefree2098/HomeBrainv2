@@ -423,6 +423,20 @@ test('disabling microphone updates live socket policy and clears buffered audio 
   assert.equal(sent.at(-1).settings.microphoneEnabled, false);
 });
 
+test('changing full wake phrases persists the list and refreshes the paired device configuration', async (t) => {
+  const { service, device } = connectedService();
+  t.after(() => service.shutdown());
+  device.supportedWakeWords = ['Hey Anna'];
+  const pushed = [];
+  service.voiceWebSocket.pushConfigToDevice = async (id) => { pushed.push(id); };
+  await assert.rejects(service.updateSettings(DEVICE_ID, { supportedWakeWords: ['Anna'] }), { status: 400 });
+  assert.deepEqual(device.supportedWakeWords, ['Hey Anna']);
+  await service.updateSettings(DEVICE_ID, { supportedWakeWords: ['Hey Anna', 'Hey Henry'], wakeWordEnabled: false });
+  assert.deepEqual(device.supportedWakeWords, ['Hey Anna', 'Hey Henry']);
+  assert.equal(device.settings.reachy.safeSettings.wakeWordEnabled, false);
+  assert.deepEqual(pushed, [DEVICE_ID]);
+});
+
 test('privacy disable clears persisted and mirrored derived sensor state before config delivery', async (t) => {
   const { service, device, sent } = connectedService();
   t.after(() => service.shutdown());

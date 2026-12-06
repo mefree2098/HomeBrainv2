@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.request import urlopen
 
 import numpy as np
 
@@ -31,6 +32,12 @@ _SHA256 = re.compile(r"^[A-Fa-f0-9]{64}$")
 MAX_ASSET_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 96 * 1024 * 1024
 FRAME_SAMPLES = 1_280  # OpenWakeWord's efficient 80 ms unit at 16 kHz.
+FEATURE_MODEL_ORIGIN = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1"
+FEATURE_MODELS = {
+    "melspectrogram.onnx": ("melspec_model_path", "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"),
+    "embedding_model.onnx": ("embedding_model_path", "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"),
+}
+MAX_FEATURE_BYTES = 2 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +46,7 @@ class WakeWordModelAsset:
     slug: str
     path: Path
     threshold: float
+    features: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +62,49 @@ def _digest(value: Any, field: str) -> str:
     if not _SHA256.fullmatch(normalized):
         raise WakeWordError(f"{field} checksum is invalid")
     return normalized
+
+
+def _valid_feature(path: Path, digest: str) -> bool:
+    return (
+        not path.is_symlink()
+        and path.is_file()
+        and path.stat().st_size <= MAX_FEATURE_BYTES
+        and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    )
+
+
+def install_feature_models(config_path: str | Path) -> None:
+    folder = Path(config_path).expanduser().resolve().parent / "wake-words" / ".features"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name, (_, expected) in FEATURE_MODELS.items():
+        target = folder / name
+        if _valid_feature(target, expected):
+            continue
+        with urlopen(f"{FEATURE_MODEL_ORIGIN}/{name}", timeout=25) as response:
+            data = response.read(MAX_FEATURE_BYTES + 1)
+        if len(data) > MAX_FEATURE_BYTES or hashlib.sha256(data).hexdigest() != expected:
+            raise WakeWordError(f"OpenWakeWord feature checksum mismatch: {name}")
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=f".{name}.", delete=False) as temporary:
+            temp_path = Path(temporary.name)
+            try:
+                temporary.write(data)
+                temporary.close()
+                os.replace(temp_path, target)
+            finally:
+                temp_path.unlink(missing_ok=True)
+
+
+def _feature_paths(cache_dir: Path) -> tuple[tuple[str, str], ...]:
+    folder = cache_dir / ".features"
+    if not folder.is_dir():
+        return ()
+    result = []
+    for name, (argument, expected) in FEATURE_MODELS.items():
+        path = folder / name
+        if not _valid_feature(path, expected):
+            raise WakeWordError(f"OpenWakeWord feature is missing or invalid: {name}")
+        result.append((argument, str(path)))
+    return tuple(result)
 
 
 class WakeWordAssetManager:
@@ -81,6 +132,7 @@ class WakeWordAssetManager:
             raise WakeWordError("too many wake-word assets")
         self.cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.cache_dir, 0o700)
+        features = _feature_paths(self.cache_dir)
         models: list[WakeWordModelAsset] = []
         total = 0
         for raw in assets:
@@ -140,7 +192,7 @@ class WakeWordAssetManager:
                 raise WakeWordError(f"wake-word threshold is invalid: {label}") from exc
             if not math.isfinite(threshold):
                 raise WakeWordError(f"wake-word threshold is invalid: {label}")
-            models.append(WakeWordModelAsset(label, slug, path, max(0.05, min(0.99, threshold))))
+            models.append(WakeWordModelAsset(label, slug, path, max(0.05, min(0.99, threshold)), features))
         return models, {"state": "assets_ready", "models": [model.label for model in models], "error": None}
 
     def _sync_file(
@@ -227,7 +279,7 @@ class OpenWakeWordDetector:
             model_factory = Model
         paths = [str(asset.path) for asset in assets]
         try:
-            self.model = model_factory(wakeword_models=paths, inference_framework="onnx")
+            self.model = model_factory(wakeword_models=paths, inference_framework="onnx", **dict(assets[0].features))
         except TypeError:
             self.model = model_factory(wakeword_models=paths)
         except Exception as exc:
