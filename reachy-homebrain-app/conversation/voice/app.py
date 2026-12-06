@@ -28,11 +28,15 @@ from reachy_homebrain.app import HomeBrainReachyApp, _default_config_path, run_c
 from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.client import HomeBrainClient
 
-from .speech import SAMPLE_RATE, WakeSpeechHandler
-from .wake import MODEL_NAME, WakeVerifier
+from .speech import SAMPLE_RATE, SPEECH_TIMEOUT_SECONDS, WakeSpeechHandler
+from .wake import MODEL_NAME, PCM_BYTES_PER_SECOND, WakeCandidate, WakeCheck, WakeVerifier
 
 LOGGER = logging.getLogger(__name__)
-ECHO_TAIL_SECONDS = 0.6
+ECHO_TAIL_SECONDS = 0.30
+FOLLOW_UP_SECONDS = 6.0
+CHIME_PAUSE_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
+TRANSCRIPTION_FRAME_BYTES = int(0.08 * PCM_BYTES_PER_SECOND)
+TRANSCRIPTION_END_SILENCE = bytes(int(0.65 * PCM_BYTES_PER_SECOND))
 REPLY_TIMEOUT_SECONDS = 135
 
 
@@ -60,9 +64,19 @@ class WakeConversationClient(HomeBrainClient):
         self.capture_deadline = 0.0
         self.reply_deadline = 0.0
         self.rearm_at = 0.0
-        self.confirmation: asyncio.Task[tuple[str, bytes] | None] | None = None
+        self.confirmation: asyncio.Task[WakeCheck] | None = None
+        self.wake_candidate: WakeCandidate | None = None
+        self.follow_up: tuple[str, float] | None = None
+        self.follow_up_voice: str | None = None
         self.following_audio = PcmRingBuffer(3 * SAMPLE_RATE * 2)
         self.transcription_buffer = PcmRingBuffer(round(self.config.command_audio_max_s * SAMPLE_RATE * 2))
+        self.wake_command_audio = PcmRingBuffer(3 * PCM_BYTES_PER_SECOND)
+        self.wake_command_preroll: bytes | None = None
+        self.recent_command_audio = PcmRingBuffer(int(0.32 * PCM_BYTES_PER_SECOND))
+        self.command_speech_heard = False
+        self.capture_flushed = False
+        self.capture_reported = False
+        self.chime_done_at = 0.0
 
     async def _audio_loop(self, stop_event: Event) -> None:
         await self.authenticated.wait()
@@ -115,6 +129,12 @@ class WakeConversationClient(HomeBrainClient):
             self.confirmation = None
         self.following_audio.clear()
         self.transcription_buffer.clear()
+        self.wake_command_audio.clear()
+        self.wake_command_preroll = None
+        self.recent_command_audio.clear()
+        self.wake_candidate = None
+        self.follow_up = None
+        self.follow_up_voice = None
         if self.verifier is not None:
             self.verifier.reset()
 
@@ -144,47 +164,131 @@ class WakeConversationClient(HomeBrainClient):
             or self.handler.playback_pending_frames
         ):
             return
-        if self.confirmation is None:
+        if self.wake_candidate is None:
             generation = self._audio_recording_generation
             candidate = await asyncio.to_thread(self.verifier.process, pcm, self.wake_word)
             if generation != self._audio_recording_generation:
                 self._clear_wake_history()
             elif candidate is not None and self._accept_wake():
-                self.confirmation = asyncio.create_task(asyncio.to_thread(self.verifier.confirm, *candidate))
+                if self.follow_up is not None and now <= self.follow_up[1]:
+                    self.follow_up_voice = self.follow_up[0]
+                self._confirm_candidate(candidate)
             return
 
         self.following_audio.append(pcm)
-        if not self.confirmation.done():
-            return
-        confirmation = self.confirmation
-        self.confirmation = None
+        candidate = self.wake_candidate
+        if self.confirmation is not None:
+            if not self.confirmation.done():
+                return
+            confirmed = self.confirmation.result()
+            self.confirmation = None
+            if confirmed.phrase is not None or not candidate.retry_bytes:
+                await self._finish_confirmation(confirmed, candidate)
+                return
+        if len(self.following_audio) >= candidate.retry_bytes:
+            extended_audio = candidate.audio + self.following_audio.snapshot()
+            self.following_audio.clear()
+            self._confirm_candidate(WakeCandidate(candidate.phrases, extended_audio, 0))
+
+    def _confirm_candidate(self, candidate: WakeCandidate) -> None:
+        self.wake_candidate = candidate
+        self.confirmation = asyncio.create_task(
+            asyncio.to_thread(self.verifier.confirm, candidate.phrases, candidate.audio)
+        )
+
+    async def _finish_confirmation(self, confirmed: WakeCheck, candidate: WakeCandidate) -> None:
+        self.wake_candidate = None
         following_pcm = self.following_audio.snapshot()
         self.following_audio.clear()
-        confirmed = confirmation.result()
-        if confirmed is None:
+        follow_up = self.follow_up_voice
+        self.follow_up_voice = None
+        if confirmed.phrase is not None:
+            await self._start_turn(
+                confirmed.phrase, confirmed.trailing + following_pcm,
+                acknowledged=True, preroll=confirmed.preroll,
+            )
+        elif follow_up is not None and not confirmed.rejected_greeting:
+            await self._start_turn(follow_up, candidate.audio + following_pcm, acknowledged=False)
+
+    async def _start_turn(self, phrase: str, pcm: bytes, *, acknowledged: bool, preroll: bytes = b"") -> None:
+        if not self._accept_wake():
             return
-        phrase, trailing_pcm = confirmed
-        self.handler.begin_turn(phrase)
+        self.follow_up = None
+        self.handler.begin_turn(phrase, follow_up=not acknowledged)
+        self.command_speech_heard = False
+        self.capture_flushed = False
+        self.capture_reported = False
+        self.chime_done_at = 0.0
         self.capture_deadline = time.monotonic() + self.config.command_audio_max_s
         self.reply_deadline = self.capture_deadline + REPLY_TIMEOUT_SECONDS
-        self.stats["wakeWordsDetected"] += 1
-        LOGGER.info("Confirmed local wake phrase: %s", phrase)
-        self.robot.media.push_audio_sample(ready_chime())
-        await self._transcribe_pcm(trailing_pcm + following_pcm)
+        if acknowledged:
+            self.stats["wakeWordsDetected"] += 1
+            LOGGER.info("Confirmed local wake phrase: %s", phrase)
+            self.wake_command_preroll = preroll
+            await self._start_wake_command(pcm)
+        else:
+            LOGGER.info("Continuing the conversation with %s", phrase)
+            connection = self.handler.connection
+            if connection is not None:
+                try:
+                    await asyncio.wait_for(connection.input_audio_buffer.clear(), timeout=0.75)
+                except Exception as error:
+                    LOGGER.debug("Could not clear the transcription buffer: %s", type(error).__name__)
+            await self._transcribe_pcm(pcm)
+
+    async def _start_wake_command(self, pcm: bytes) -> None:
+        self.wake_command_audio.append(pcm)
+        audio = self.wake_command_audio.snapshot()
+        speaking = self.verifier.command_started(audio)
+        if not speaking and len(audio) < CHIME_PAUSE_BYTES:
+            return
+        preroll = self.wake_command_preroll or b""
+        self.wake_command_preroll = None
+        self.wake_command_audio.clear()
+        if not speaking:
+            self.chime_done_at = time.monotonic() + 0.20
+            self.robot.media.push_audio_sample(ready_chime())
+        await self._transcribe_pcm((preroll if speaking else b"") + audio)
 
     async def _continue_turn(self, pcm: bytes, now: float) -> None:
         handler = self.handler
         if not handler.command_ready and now < self.capture_deadline:
-            await self._transcribe_pcm(pcm)
+            if self.capture_flushed:
+                return
+            if self.wake_command_preroll is not None:
+                await self._start_wake_command(pcm)
+            else:
+                await self._transcribe_pcm(pcm)
             return
-        if handler.command_ready and now < self.reply_deadline and (
+        if (
+            not handler.command_ready and not self.capture_flushed
+            and self.command_speech_heard and handler.connection is not None
+        ):
+            self.capture_flushed = True
+            self.capture_deadline = now + 2.5
+            await self._transcribe_pcm(TRANSCRIPTION_END_SILENCE)
+            return
+        if handler.command_ready and not self.capture_reported:
+            LOGGER.info("Transcription completed for %s", handler.reply_wake_word)
+            self.capture_reported = True
+        reply_started_at = handler.reply_started_at
+        audio_deadline = (
+            reply_started_at + SPEECH_TIMEOUT_SECONDS + 2
+            if reply_started_at is not None else 0.0
+        )
+        if handler.command_ready and now < max(self.reply_deadline, audio_deadline) and (
             handler.reply_task is None or not handler.reply_task.done() or handler.playback_pending_frames
         ):
             return
         finished_reply = handler.reply_task is not None and handler.reply_task.done()
+        continuing_phrase = (
+            handler.reply_wake_word if finished_reply and reply_started_at is not None else None
+        )
         handler.end_turn()
         self.rearm_at = max(now, handler.playback_until) + ECHO_TAIL_SECONDS
         self._clear_wake_history()
+        if continuing_phrase is not None:
+            self.follow_up = (continuing_phrase, self.rearm_at + FOLLOW_UP_SECONDS)
         if self.wake_word is not None:
             self.wake_word.resume()
         if not finished_reply and handler.connection is not None:
@@ -192,11 +296,26 @@ class WakeConversationClient(HomeBrainClient):
             await handler._restart_session()
 
     async def _transcribe_pcm(self, pcm: bytes) -> None:
+        if not self._accept_wake() or self.handler.reply_wake_word is None:
+            return
+        if (
+            not self.command_speech_heard
+            and not self.capture_flushed
+            and time.monotonic() > self.chime_done_at
+        ):
+            self.recent_command_audio.append(pcm)
+            self.command_speech_heard = self.verifier.command_started(
+                self.recent_command_audio.snapshot(), minimum_frames=6
+            )
         self.transcription_buffer.append(pcm)
         if self.handler.connection is not None and len(self.transcription_buffer):
             buffered = self.transcription_buffer.snapshot()
             self.transcription_buffer.clear()
-            await self.handler.receive((SAMPLE_RATE, np.frombuffer(buffered, dtype="<i2")))
+            for start in range(0, len(buffered), TRANSCRIPTION_FRAME_BYTES):
+                if not self._accept_wake() or self.handler.reply_wake_word is None:
+                    break
+                frame = buffered[start : start + TRANSCRIPTION_FRAME_BYTES]
+                await self.handler.receive((SAMPLE_RATE, np.frombuffer(frame, dtype="<i2")))
 
 
 class HomeBrainConversationApp(HomeBrainReachyApp):

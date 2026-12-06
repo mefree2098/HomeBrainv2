@@ -3,6 +3,7 @@
 import json
 from collections import deque
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -13,18 +14,33 @@ SAMPLE_RATE = 16000
 PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
 PRE_ROLL_BYTES = int(1.8 * PCM_BYTES_PER_SECOND)
 TAIL_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
-SILENCE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
+QUICK_TAIL_BYTES = int(0.32 * PCM_BYTES_PER_SECOND)
+SILENCE_BYTES = int(0.20 * PCM_BYTES_PER_SECOND)
 MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MAX_SEGMENT_BYTES = int(1.75 * PCM_BYTES_PER_SECOND)
 MAX_SILENCE_WAIT_BYTES = PCM_BYTES_PER_SECOND
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
+COMMAND_PRE_ROLL_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
 MODEL_NAME = "vosk-model-small-en-us-0.15"
 SIMILAR_PHRASES = (
     "hey anna", "hey henry", "hey hannah", "hey ann", "hey andrew",
     "hey anthony", "hey emma", "hey on a", "hey harry", "hey heather",
     "hey terry", "hey harvey", "hey hank",
 )
+
+
+class WakeCheck(NamedTuple):
+    phrase: str | None
+    trailing: bytes = b""
+    rejected_greeting: bool = False
+    preroll: bytes = b""
+
+
+class WakeCandidate(NamedTuple):
+    phrases: tuple[str, ...]
+    audio: bytes
+    retry_bytes: int
 
 
 class WakeVerifier:
@@ -74,7 +90,18 @@ class WakeVerifier:
             self.silence_bytes >= SILENCE_BYTES or self.segment_bytes >= MAX_SEGMENT_BYTES
         )
 
-    def process(self, pcm: bytes, detector: WakeWordRuntime) -> tuple[tuple[str, ...], bytes] | None:
+    def command_started(self, pcm: bytes, *, minimum_frames: int = 2) -> bool:
+        frame_samples = SAMPLE_RATE // 50
+        samples = np.frombuffer(pcm, dtype="<i2")[frame_samples:]
+        frame_count = len(samples) // frame_samples
+        if frame_count < minimum_frames:
+            return False
+        frames = samples[: frame_count * frame_samples].reshape(-1, frame_samples).astype(np.float32) / 32768
+        rms = np.sqrt(np.mean(frames * frames, axis=1))
+        floor = min(self.recent_levels, default=0.0)
+        return bool(np.count_nonzero(rms >= max(MIN_RMS, floor * 1.7)) >= minimum_frames)
+
+    def process(self, pcm: bytes, detector: WakeWordRuntime) -> WakeCandidate | None:
         if not pcm:
             return None
         self.history.append(pcm)
@@ -82,8 +109,10 @@ class WakeVerifier:
         detections = detector.process_pcm(pcm)
         if self.tail_bytes_left:
             self.tail_bytes_left = max(0, self.tail_bytes_left - len(pcm))
-            ready = self.tail_bytes_left == 0
-        elif detections:
+            ready = (
+                self.tail_bytes_left <= TAIL_BYTES - QUICK_TAIL_BYTES or self.silence_bytes >= SILENCE_BYTES
+            )
+        elif detections and not voice_window_ready:
             self.tail_bytes_left = TAIL_BYTES
             ready = False
         else:
@@ -95,12 +124,13 @@ class WakeVerifier:
             if phrase.lower().startswith("hey ") and phrase[4:].strip()
         )
         audio = self.history.snapshot()
+        retry_bytes = self.tail_bytes_left or TAIL_BYTES - QUICK_TAIL_BYTES
         continuing_speech = self.silence_bytes < SILENCE_BYTES
         self.reset()
         self.wait_for_silence = continuing_speech
-        return (phrases, audio) if phrases else None
+        return WakeCandidate(phrases, audio, retry_bytes) if phrases else None
 
-    def confirm(self, phrases: tuple[str, ...], pcm: bytes) -> tuple[str, bytes] | None:
+    def confirm(self, phrases: tuple[str, ...], pcm: bytes) -> WakeCheck:
         # Let other greetings, similar names, and unknown speech win the
         # decode. A grammar with just the wake words forces false matches.
         candidates = {tuple(phrase.lower().split()): phrase for phrase in phrases}
@@ -114,12 +144,19 @@ class WakeVerifier:
         recognizer.SetWords(True)
         completed = recognizer.AcceptWaveform(pcm)
         result = json.loads(recognizer.Result() if completed else recognizer.FinalResult())
+        recognized = result.get("result", [])
         for expected, phrase in candidates.items():
-            words = result.get("result", [])[: len(expected)]
+            words = recognized[: len(expected)]
             if tuple(word["word"] for word in words) == expected and all(
                 word["conf"] >= MIN_WORD_CONFIDENCE for word in words
             ):
                 end = min(len(pcm), round(words[-1]["end"] * SAMPLE_RATE) * 2)
                 # Keep any command spoken in the same breath, after the wake phrase.
-                return phrase, pcm[end:]
-        return None
+                return WakeCheck(phrase, pcm[end:], preroll=pcm[max(0, end - COMMAND_PRE_ROLL_BYTES):end])
+        spoken = tuple(word["word"] for word in recognized)
+        rejected_greeting = any(
+            candidate.startswith(("hey ", "hi ", "hello ", "okay "))
+            and spoken[: len(candidate.split())] == tuple(candidate.split())
+            for candidate in alternatives
+        )
+        return WakeCheck(None, rejected_greeting=rejected_greeting)
