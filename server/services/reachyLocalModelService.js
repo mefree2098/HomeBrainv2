@@ -97,13 +97,14 @@ function publicSettings(settings = {}) {
     provider: settings.provider || '',
     model: settings.model || '',
     systemPrompt: settings.systemPrompt || '',
-    pinSaved: Boolean(settings.pinRef)
+    pinSaved: Boolean(settings.pinRef),
+    realtimeVoiceProfileId: settings.realtimeVoiceProfileId || ''
   };
 }
 
 async function prepareSettings(current, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)
-    || Object.keys(input).some(key => !['enabled', 'address', 'pin', 'model', 'systemPrompt'].includes(key))) {
+    || Object.keys(input).some(key => !['enabled', 'address', 'pin', 'model', 'systemPrompt', 'realtimeVoiceProfileId'].includes(key))) {
     throw problem(400, 'Invalid Reachy Conversation settings.');
   }
   const next = { ...current };
@@ -116,6 +117,13 @@ async function prepareSettings(current, input) {
       throw problem(400, 'Use a personality prompt of up to 4,000 characters.');
     }
     next.systemPrompt = input.systemPrompt.trim();
+  }
+  if (Object.hasOwn(input, 'realtimeVoiceProfileId')) {
+    const profileId = input.realtimeVoiceProfileId;
+    if (typeof profileId !== 'string' || (profileId && !/^[a-f0-9]{24}$/i.test(profileId))) {
+      throw problem(400, 'Select an existing HomeBrain voice profile.');
+    }
+    next.realtimeVoiceProfileId = profileId;
   }
   if (!['address', 'model', 'pin'].some(key => Object.hasOwn(input, key))) return next;
 
@@ -147,7 +155,7 @@ async function answerQuestion(question, settings) {
   const address = normalizeAddress(settings.address);
   const pin = await pinFor({}, settings, address);
   const messages = [
-    { role: 'system', content: settings.systemPrompt || 'You are Kenzie. Give a concise, helpful spoken answer.' },
+    { role: 'system', content: settings.systemPrompt || 'You are a Reachy Mini assistant. Give a concise, helpful spoken answer.' },
     { role: 'user', content: prompt }
   ];
   try {

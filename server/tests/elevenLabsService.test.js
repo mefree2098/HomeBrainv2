@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { once } = require('node:events');
+const { WebSocketServer } = require('ws');
 
 function loadService(cacheRoot) {
   process.env.HOMEBRAIN_ELEVENLABS_CACHE_DIR = cacheRoot;
@@ -10,6 +12,53 @@ function loadService(cacheRoot) {
   delete require.cache[servicePath];
   return require('../services/elevenLabsService');
 }
+
+test('real-time replies send only reply text and stream PCM through Eleven v4 Turbo', async (t) => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  t.after(async () => {
+    for (const client of server.clients) client.terminate();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const messages = [];
+  let target;
+  let key;
+  let peer;
+  server.on('connection', (socket, request) => {
+    peer = socket;
+    target = new URL(request.url, 'http://127.0.0.1');
+    key = request.headers['xi-api-key'];
+    socket.on('message', (raw) => {
+      const message = JSON.parse(raw);
+      messages.push(message);
+      if (message.close_socket) socket.send(JSON.stringify({ audio: 'AQACAA==' }));
+    });
+  });
+  const service = require('../services/elevenLabsService');
+  const baseUrl = service.baseUrl;
+  t.after(() => { service.baseUrl = baseUrl; });
+  service.baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+  t.mock.method(service, '_getApiKey', async () => 'synthetic-key');
+
+  const cancel = new AbortController();
+  const audio = service.streamRealtimeSpeech('That equals four.', 'voice-anna', { signal: cancel.signal });
+  const first = await audio.next();
+  assert.deepEqual(first.value, Buffer.from([1, 0, 2, 0]));
+  assert.equal(first.done, false);
+  assert.equal(target.pathname, '/v1/text-to-dialogue/stream-input');
+  assert.equal(target.searchParams.get('model_id'), 'eleven_v4_turbo');
+  assert.equal(target.searchParams.get('output_format'), 'pcm_16000');
+  assert.equal(key, 'synthetic-key');
+  assert.deepEqual(messages, [
+    { voices: ['voice-anna'] },
+    { inputs: [{ voice_id: 'voice-anna', text: 'That equals four.', new_turn: true }] },
+    { close_socket: true }
+  ]);
+  const closed = once(peer, 'close');
+  cancel.abort();
+  assert.equal((await audio.next()).done, true);
+  await closed;
+});
 
 test('textToSpeechDetailed uses Eleven v3 tagged text and reuses cached audio', async (t) => {
   const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'homebrain-elevenlabs-cache-'));

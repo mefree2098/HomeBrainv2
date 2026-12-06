@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { pipeline } = require('node:stream/promises');
 const reachyMiniService = require('../services/reachyMiniService');
 const reachyMiniPackageService = require('../services/reachyMiniPackageService');
 const reachySnapshotService = require('../services/reachySnapshotService');
@@ -572,6 +573,38 @@ router.put('/:deviceId/conversation/settings', conversationRateLimit, admin, asy
     return res.json({ success: true, settings });
   } catch (error) {
     return sendError(res, error, 'Failed to save Reachy Conversation settings');
+  }
+});
+
+router.post('/:deviceId/conversation/speech', conversationRateLimit, async (req, res) => {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  let audio;
+  try {
+    const device = await authorizeSteadyReachyDevice(req, res);
+    if (!device || controller.signal.aborted) return;
+    audio = await reachyConversationService.streamReply(device, req.body, controller.signal);
+    const first = await audio.next();
+    if (controller.signal.aborted) return;
+    if (first.done) {
+      return res.status(502).json({ success: false, message: 'ElevenLabs returned no reply audio.' });
+    }
+    res.setHeader('Cache-Control', 'private, no-store, no-transform');
+    res.setHeader('Content-Type', 'audio/pcm');
+    res.setHeader('X-HomeBrain-Audio-Rate', '16000');
+    res.setHeader('X-Accel-Buffering', 'no');
+    await pipeline((async function* () {
+      yield first.value;
+      yield* audio;
+    })(), res, { signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (res.headersSent) res.destroy();
+    else sendError(res, error, 'Failed to stream the Reachy reply');
+  } finally {
+    res.off('close', abort);
+    if (audio) await audio.return();
   }
 });
 

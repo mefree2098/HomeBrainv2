@@ -6,11 +6,14 @@ const fsPromises = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const express = require('express');
 
 const VoiceDevice = require('../models/VoiceDevice');
 const router = require('../routes/reachyMiniRoutes');
 const packageService = require('../services/reachyMiniPackageService');
 const reachyMiniService = require('../services/reachyMiniService');
+const reachyConversationService = require('../services/reachyConversationService');
 const reachySnapshotService = require('../services/reachySnapshotService');
 const { hashDeviceToken } = require('../services/voiceDeviceLifecycleService');
 const {
@@ -20,6 +23,39 @@ const {
 } = router;
 
 const DEVICE_ID = '507f1f77bcf86cd799439011';
+
+test('paired robots receive streamed PCM replies and invalid tokens never reach ElevenLabs', async (t) => {
+  const token = 'fixture-robot-token';
+  const device = {
+    _id: DEVICE_ID, deviceType: 'robot',
+    settings: { registered: true, deviceTokenHash: hashDeviceToken(token) }
+  };
+  t.mock.method(VoiceDevice, 'findById', async () => device);
+  const stream = t.mock.method(reachyConversationService, 'streamReply', async function* () {
+    yield Buffer.from([1, 0]);
+    yield Buffer.from([2, 0]);
+  });
+  const app = express();
+  app.use(express.json(), router);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/${DEVICE_ID}/conversation/speech`;
+  const reply = credential => fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-HomeBrain-Device-Token': credential },
+    body: JSON.stringify({ text: 'That equals four.' })
+  });
+  const denied = await reply('invalid');
+  assert.equal(denied.status, 403);
+  await denied.json();
+  assert.equal(stream.mock.callCount(), 0);
+  const spoken = await reply(token);
+  assert.equal(spoken.status, 200);
+  assert.equal(spoken.headers.get('x-homebrain-audio-rate'), '16000');
+  assert.deepEqual(Buffer.from(await spoken.arrayBuffer()), Buffer.from([1, 0, 2, 0]));
+  assert.deepEqual(stream.mock.calls[0].arguments.slice(0, 2), [device, { text: 'That equals four.' }]);
+});
 
 function jpeg(width = 32, height = 16) {
   return Buffer.from([

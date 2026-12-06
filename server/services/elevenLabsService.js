@@ -3,6 +3,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const { on, once } = require('node:events');
+const WebSocket = require('ws');
 
 const Settings = require('../models/Settings');
 const settingsService = require('./settingsService');
@@ -173,6 +175,46 @@ class ElevenLabsService {
     } catch (error) {
       console.error('Error retrieving ElevenLabs API key from settings:', error.message);
       return null;
+    }
+  }
+
+  async *streamRealtimeSpeech(text, voiceId, { signal } = {}) {
+    const apiKey = await this._getApiKey();
+    if (!apiKey) throw Object.assign(new Error('ElevenLabs is not configured.'), { status: 503 });
+
+    const url = new URL(`${this.baseUrl}/text-to-dialogue/stream-input`);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.search = new URLSearchParams({ model_id: 'eleven_v4_turbo', output_format: 'pcm_16000' });
+    const deadline = AbortSignal.timeout(35_000);
+    const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    abort.throwIfAborted();
+    const socket = new WebSocket(url, {
+      headers: { 'xi-api-key': apiKey },
+      handshakeTimeout: 8_000,
+      maxPayload: 512 * 1024,
+      perMessageDeflate: false
+    });
+    const frames = on(socket, 'message', { signal: abort, close: ['close'], highWaterMark: 16, lowWaterMark: 4 });
+    try {
+      await once(socket, 'open', { signal: abort });
+      socket.send(JSON.stringify({ voices: [voiceId] }));
+      socket.send(JSON.stringify({ inputs: [{ voice_id: voiceId, text, new_turn: true }] }));
+      socket.send(JSON.stringify({ close_socket: true }));
+      for await (const [raw] of frames) {
+        const message = JSON.parse(raw.toString());
+        if (message.error) throw new Error('Speech service error');
+        if (typeof message.audio === 'string' && message.audio.length) {
+          yield Buffer.from(message.audio, 'base64');
+        }
+        if (message.is_final === true) return;
+      }
+      throw new Error('Speech stream closed before completing');
+    } catch {
+      if (signal?.aborted) return;
+      throw Object.assign(new Error('ElevenLabs could not stream the reply.'), { status: 502 });
+    } finally {
+      socket.terminate();
+      await frames.return();
     }
   }
 

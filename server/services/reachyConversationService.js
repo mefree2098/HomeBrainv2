@@ -3,11 +3,13 @@ const Device = require('../models/Device');
 const DeviceGroup = require('../models/DeviceGroup');
 const Scene = require('../models/Scene');
 const Workflow = require('../models/Workflow');
+const UserProfile = require('../models/UserProfile');
 const Command = require('../models/ReachyConversationCommand');
 const deviceService = require('./deviceService');
 const sceneService = require('./sceneService');
 const workflowService = require('./workflowService');
 const eventStreamService = require('./eventStreamService');
+const elevenLabsService = require('./elevenLabsService');
 const { createSafetyPolicy, id, normal } = require('./appleHome/catalog');
 const { SiriCommandService, controlLightTargets, problem } = require('./siriCommandService');
 const { matchingTargets } = require('./reachyTargetMatching');
@@ -137,10 +139,32 @@ const runner = new SiriCommandService({
 async function saveSettings(device, input) {
   const current = settingsFor(device);
   const next = await localModel.prepareSettings(current, input);
+  if (next.realtimeVoiceProfileId && next.realtimeVoiceProfileId !== current.realtimeVoiceProfileId
+    && !await findRealtimeVoice(next.realtimeVoiceProfileId)) {
+    throw problem(400, 'Choose an active HomeBrain profile with a saved ElevenLabs voice.');
+  }
   const result = await VoiceDevice.updateOne({ _id: device._id, deviceType: 'robot' },
     { $set: { 'settings.reachy.conversation': next } });
   if (!result.matchedCount) throw problem(404, 'Reachy Mini not found.');
   return localModel.publicSettings(next);
+}
+
+async function findRealtimeVoice(profileId) {
+  if (!profileId) return '';
+  const profile = await UserProfile.findById(profileId).select('voiceId active').lean();
+  return profile?.active === true ? text(profile.voiceId) : '';
+}
+
+async function streamReply(device, input, signal) {
+  const settings = settingsFor(device);
+  if (settings.enabled !== true || !settings.realtimeVoiceProfileId) {
+    throw problem(403, 'ElevenLabs voice is disabled for this Reachy.');
+  }
+  const reply = text(input?.text);
+  if (!reply || reply.length > 2400) throw problem(400, 'Provide reply text of up to 2,400 characters.');
+  const voiceId = await findRealtimeVoice(settings.realtimeVoiceProfileId);
+  if (!voiceId) throw problem(503, 'The selected HomeBrain profile has no active ElevenLabs voice.');
+  return elevenLabsService.streamRealtimeSpeech(reply, voiceId, { signal });
 }
 
 async function invoke(device, input) {
@@ -188,4 +212,4 @@ async function invoke(device, input) {
   return output;
 }
 
-module.exports = { settingsFor, saveSettings, invoke, buildTargets, matchingTargets };
+module.exports = { settingsFor, saveSettings, invoke, buildTargets, matchingTargets, streamReply };
