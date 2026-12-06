@@ -1,6 +1,7 @@
 """Confirm a wake-word candidate from the local microphone before sharing audio."""
 
 import json
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,7 @@ TAIL_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
 SILENCE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
 MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MAX_SEGMENT_BYTES = int(1.75 * PCM_BYTES_PER_SECOND)
+MAX_SILENCE_WAIT_BYTES = PCM_BYTES_PER_SECOND
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
 MODEL_NAME = "vosk-model-small-en-us-0.15"
@@ -35,6 +37,7 @@ class WakeVerifier:
         self.model = Model(str(model_path))
         self.recognizer_factory = KaldiRecognizer
         self.history = PcmRingBuffer(PRE_ROLL_BYTES + TAIL_BYTES)
+        self.recent_levels: deque[float] = deque(maxlen=32)
         self.reset()
 
     def reset(self) -> None:
@@ -44,14 +47,20 @@ class WakeVerifier:
         self.silence_bytes = 0
         self.segment_bytes = 0
         self.wait_for_silence = False
+        self.pause_bytes = 0
 
     def _voice_window_ready(self, pcm: bytes) -> bool:
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-        voiced = float(np.mean(samples * samples)) >= MIN_RMS**2
+        rms = float(np.sqrt(np.mean(samples * samples)))
+        noise_floor = min(self.recent_levels, default=0.0)
+        self.recent_levels.append(rms)
+        voiced = rms >= max(MIN_RMS, noise_floor * 1.7)
         self.silence_bytes = 0 if voiced else self.silence_bytes + len(pcm)
         if self.wait_for_silence:
-            if self.silence_bytes >= SILENCE_BYTES:
-                self.reset()
+            self.pause_bytes += len(pcm)
+            if self.silence_bytes >= SILENCE_BYTES or self.pause_bytes >= MAX_SILENCE_WAIT_BYTES:
+                self.wait_for_silence = False
+                self.pause_bytes = 0
             return False
         if voiced:
             self.voiced_bytes += len(pcm)
@@ -74,7 +83,7 @@ class WakeVerifier:
         if self.tail_bytes_left:
             self.tail_bytes_left = max(0, self.tail_bytes_left - len(pcm))
             ready = self.tail_bytes_left == 0
-        elif detections and not self.wait_for_silence:
+        elif detections:
             self.tail_bytes_left = TAIL_BYTES
             ready = False
         else:
