@@ -14,8 +14,7 @@ SAMPLE_RATE = 16000
 PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
 PRE_ROLL_BYTES = int(1.8 * PCM_BYTES_PER_SECOND)
 TAIL_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
-QUICK_TAIL_BYTES = int(0.32 * PCM_BYTES_PER_SECOND)
-SILENCE_BYTES = int(0.20 * PCM_BYTES_PER_SECOND)
+SILENCE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
 MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MAX_SEGMENT_BYTES = int(1.75 * PCM_BYTES_PER_SECOND)
 MAX_SILENCE_WAIT_BYTES = PCM_BYTES_PER_SECOND
@@ -40,7 +39,7 @@ class WakeCheck(NamedTuple):
 class WakeCandidate(NamedTuple):
     phrases: tuple[str, ...]
     audio: bytes
-    retry_bytes: int
+    trained: bool
 
 
 class WakeVerifier:
@@ -108,12 +107,11 @@ class WakeVerifier:
         self.history.append(pcm)
         voice_window_ready = self._voice_window_ready(pcm)
         detections = detector.process_pcm(pcm)
-        if self.tail_bytes_left:
+        trained = bool(self.tail_bytes_left)
+        if trained:
             self.tail_bytes_left = max(0, self.tail_bytes_left - len(pcm))
-            ready = (
-                self.tail_bytes_left <= TAIL_BYTES - QUICK_TAIL_BYTES or self.silence_bytes >= SILENCE_BYTES
-            )
-        elif detections and not voice_window_ready:
+            ready = self.tail_bytes_left == 0
+        elif detections:
             self.tail_bytes_left = TAIL_BYTES
             ready = False
         else:
@@ -125,11 +123,10 @@ class WakeVerifier:
             if phrase.lower().startswith("hey ") and phrase[4:].strip()
         )
         audio = self.history.snapshot()
-        retry_bytes = self.tail_bytes_left or TAIL_BYTES - QUICK_TAIL_BYTES
         continuing_speech = self.silence_bytes < SILENCE_BYTES
         self.reset()
         self.wait_for_silence = continuing_speech
-        return WakeCandidate(phrases, audio, retry_bytes) if phrases else None
+        return WakeCandidate(phrases, audio, trained) if phrases else None
 
     def confirm(self, phrases: tuple[str, ...], pcm: bytes) -> WakeCheck:
         # Let other greetings, similar names, and unknown speech win the

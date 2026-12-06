@@ -77,6 +77,7 @@ class WakeConversationClient(HomeBrainClient):
         self.capture_flushed = False
         self.capture_reported = False
         self.chime_done_at = 0.0
+        self.wake_monitor_reported = False
 
     async def _audio_loop(self, stop_event: Event) -> None:
         await self.authenticated.wait()
@@ -151,6 +152,9 @@ class WakeConversationClient(HomeBrainClient):
     async def _on_pcm(self, pcm: bytes) -> None:
         if self.verifier is None or self.wake_word is None or not self._accept_wake():
             return
+        if not self.wake_monitor_reported:
+            LOGGER.info("Local wake monitoring is receiving microphone audio")
+            self.wake_monitor_reported = True
         now = time.monotonic()
         if self._tts_lock.locked():
             self.rearm_at = now + ECHO_TAIL_SECONDS
@@ -177,18 +181,11 @@ class WakeConversationClient(HomeBrainClient):
 
         self.following_audio.append(pcm)
         candidate = self.wake_candidate
-        if self.confirmation is not None:
-            if not self.confirmation.done():
-                return
-            confirmed = self.confirmation.result()
-            self.confirmation = None
-            if confirmed.phrase is not None or not candidate.retry_bytes:
-                await self._finish_confirmation(confirmed, candidate)
-                return
-        if len(self.following_audio) >= candidate.retry_bytes:
-            extended_audio = candidate.audio + self.following_audio.snapshot()
-            self.following_audio.clear()
-            self._confirm_candidate(WakeCandidate(candidate.phrases, extended_audio, 0))
+        if self.confirmation is None or not self.confirmation.done():
+            return
+        confirmed = self.confirmation.result()
+        self.confirmation = None
+        await self._finish_confirmation(confirmed, candidate)
 
     def _confirm_candidate(self, candidate: WakeCandidate) -> None:
         self.wake_candidate = candidate
@@ -209,6 +206,8 @@ class WakeConversationClient(HomeBrainClient):
             )
         elif follow_up is not None and not confirmed.rejected_greeting:
             await self._start_turn(follow_up, candidate.audio + following_pcm, acknowledged=False)
+        elif candidate.trained:
+            LOGGER.info("The local speech verifier rejected a trained wake candidate")
 
     async def _start_turn(self, phrase: str, pcm: bytes, *, acknowledged: bool, preroll: bytes = b"") -> None:
         if not self._accept_wake():
@@ -251,6 +250,7 @@ class WakeConversationClient(HomeBrainClient):
         if play_chime:
             self.chime_done_at = time.monotonic() + 0.14
             self.robot.media.push_audio_sample(ready_chime())
+            LOGGER.info("Played the ready chime")
         await self._transcribe_pcm((b"" if play_chime else preroll) + audio)
 
     async def _continue_turn(self, pcm: bytes, now: float) -> None:
