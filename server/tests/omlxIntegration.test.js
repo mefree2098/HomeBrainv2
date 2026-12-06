@@ -161,6 +161,56 @@ test('auto does not search ordinary questions, disabled blocks search, and actua
   assert.doesNotMatch(failed.answer, /searched successfully/);
 });
 
+test('recent official research follows the publisher index and ranks only verified dated articles', async (t) => {
+  const index = 'https://news.example.org/news/latest';
+  const alternate = 'https://secondary.example.com/news/old';
+  const opened = [];
+  const dateBySlug = { '/announcements/one': '2026-12-03', '/announcements/two': '2026-12-04', '/announcements/three': '2026-12-02' };
+  t.mock.method(dns.promises, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+  t.mock.method(https, 'request', (options, onResponse) => {
+    const request = new EventEmitter();
+    request.end = () => {
+      opened.push(options.servername + options.path);
+      const html = options.path === '/news/latest'
+        ? '<title>Example Newsroom</title><main><h3><a href="https://secondary.example.com/news/misleading">An unrelated external announcement</a></h3>'
+          + '<h3><a href="/announcements/one">Example published announcement one</a></h3>'
+          + '<h3><a href="/announcements/two">Example published announcement two</a></h3>'
+          + '<h3><a href="/announcements/three">Example published announcement three</a></h3></main>'
+        : '<meta property="article:published_time" content="' + dateBySlug[options.path]
+          + '"><title>Example official ' + options.path.split('/').at(-1) + '</title><article>Verified report.</article>';
+      const response = Readable.from([Buffer.from(html)]);
+      response.statusCode = 200;
+      response.headers = { 'content-type': 'text/html' };
+      onResponse(response);
+    };
+    return request;
+  });
+  const provider = {
+    key: 'primary-fixture', pin: '', remember() {},
+    async call() {
+      return { ok: true, provider: 'fixture', results: [{ title: 'Popular secondary result', url: alternate }, { title: 'Latest news', url: index }] };
+    },
+    async chat(messages, _settings, _capabilities, options) {
+      if (options.responseFormat) {
+        const { evidence } = JSON.parse(messages.at(-1).content);
+        return assistant(JSON.stringify({ summaries: evidence.map(item => ({ id: item.id, summary: 'Example released a verified report.' })) }));
+      }
+      return assistant('', [call('search', 'web_search', { query: 'Example newest announcements' })]);
+    }
+  };
+  const result = await researchAnswer(provider, catalog, appSettings(), {
+    question: 'Search the internet for the three most recent Example announcements. Verify their publication dates and retrieve official sources.'
+  });
+  assert.equal(result.research.verifiedOfficial, 3);
+  assert.equal(result.research.pages, 4);
+  assert.equal(result.research.limited, false);
+  assert.deepEqual(result.sources.map(source => source.publishedAt), ['2026-12-04', '2026-12-03', '2026-12-02']);
+  assert.ok(result.sources.every(source => source.verifiedDate && source.url.startsWith('https://news.example.org/')));
+  assert.equal(opened.length, 4);
+  assert.ok(opened.every(url => url.startsWith('news.example.org/')));
+  assert.match(result.answer, /Example official two \(2026-12-04\)/);
+});
+
 test('never executes a denied MCP tool or repeats an authorized call', async () => {
   const tools = [
     { name: 'files__read_report', server: 'files', readOnly: true, parameters: { type: 'object', additionalProperties: false } },

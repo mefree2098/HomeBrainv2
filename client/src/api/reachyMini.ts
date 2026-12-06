@@ -356,7 +356,7 @@ export interface ReachyResearchAnswer {
   recordedAt?: string
   structured?: unknown
   attachments?: Array<{ name?: string; indexedSections?: number; retrievedSections?: number; librarySections?: number }>
-  research?: { performed: boolean; searched: boolean; pages: number; limited: boolean }
+  research?: { performed: boolean; searched: boolean; pages: number; limited: boolean; verifiedOfficial?: number }
   metrics?: { durationMs: number; tokens?: number }
 }
 
@@ -431,6 +431,7 @@ export async function previewReachyConversation(
   id: string,
   input: {
     question: string
+    model?: string
     history?: ReachyResearchMessage[]
     attachments?: ReachyAttachment[]
     useLibrary?: boolean

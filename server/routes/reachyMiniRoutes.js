@@ -654,8 +654,18 @@ router.post('/:deviceId/conversation/preview', conversationRateLimit, admin, (re
     const question = text(req.body?.question);
     const history = usableHistory(req.body?.history);
     const hasAttachments = Boolean(req.body?.attachments?.length || req.body?.useLibrary);
+    const modelOverride = req.body?.model === undefined ? '' : text(req.body.model);
+    if (req.body?.model !== undefined && (!modelOverride || modelOverride.length > 240)) {
+      throw problem(400, 'Select a discovered oMLX chat model for the preview.');
+    }
     if (req.body?.schema && hasAttachments) throw problem(400, 'Choose structured output or attachments for this preview.');
-    const connection = hasAttachments ? await configuredOmlx(device, options) : undefined;
+    const connection = hasAttachments || modelOverride ? await configuredOmlx(device, options) : undefined;
+    if (modelOverride) {
+      if (!connection.capabilities.models.some(model => model.chat && model.id === modelOverride)) {
+        throw problem(400, 'That oMLX chat model is unavailable.');
+      }
+      connection.settings.model = modelOverride;
+    }
     let prepared = {};
     if (hasAttachments) {
       const library = req.body.useLibrary === true ? await researchLibrary.find(req.params.deviceId, connection, question, options.signal) : [];
@@ -665,7 +675,7 @@ router.post('/:deviceId/conversation/preview', conversationRateLimit, admin, (re
       prepared = await prepareAttachments(connection, prompt, req.body.attachments || [], options.signal);
       if (library.length) prepared.attachments.push({ librarySections: library.length });
     }
-    const result = await reachyLocalModelService.answerQuestion(question, settings, {
+    const result = await reachyLocalModelService.answerQuestion(question, modelOverride ? { ...settings, model: modelOverride } : settings, {
       ...options, history, connection, hasAttachments, content: prepared.content, schema: req.body?.schema,
       attachmentSearchAllowed: req.body?.allowAttachmentSearch === true && connection?.settings.allowAttachmentSearch && !req.body.useLibrary,
       registeredTools: settings.enabled ? reachyConversationService.nativeTools(device) : []

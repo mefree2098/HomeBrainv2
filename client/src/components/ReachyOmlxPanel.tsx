@@ -245,7 +245,8 @@ function ResearchResult({ result }: { result: ReachyResearchAnswer }) {
           {(result.metrics.durationMs / 1000).toFixed(1)} seconds
           {result.metrics.tokens ? " · " + result.metrics.tokens.toLocaleString() + " total tokens" : ""}
           {result.research?.pages ? " · " + result.research.pages + " pages read" : ""}
-          {result.research?.limited ? " · Research limit reached" : ""}
+          {result.research?.verifiedOfficial ? " · " + result.research.verifiedOfficial + " official sources verified" : ""}
+          {result.research?.limited ? " · Research incomplete" : ""}
         </p>
       )}
       {result.attachments?.map((item, index) => item.indexedSections || item.librarySections ? (
@@ -418,11 +419,13 @@ function OmlxDiagnostics({ deviceId, capabilities, config, modelId }: {
   const [action, setAction] = useState("connection")
   const [input, setInput] = useState("")
   const [file, setFile] = useState<File>()
+  const [visionModel, setVisionModel] = useState("")
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState("")
   const [error, setError] = useState("")
   const controller = useRef<AbortController | null>(null)
-  const selected = capabilities.models.find(model => model.id === modelId)
+  const visionModels = capabilities.models.filter(model => model.chat && model.vision)
+  const selectedVision = visionModels.find(model => model.id === visionModel) || visionModels.find(model => model.id === modelId) || visionModels[0]
   const compatible = (name: string) => capabilities.capabilities[name]?.state !== "unsupported"
   const modelExists = (...types: string[]) => capabilities.models.some(model => types.includes(model.type))
   const web = config.webSearchMode !== "disabled"
@@ -434,7 +437,7 @@ function OmlxDiagnostics({ deviceId, capabilities, config, modelId }: {
     ["fetch", "Read a public webpage", web],
     ["native-fetch", "Native oMLX page retrieval", web && compatible("fetchPage")],
     ["structured", "Structured output", capabilities.chatFields.includes("response_format")],
-    ["vision", "Image understanding", selected?.vision],
+    ["vision", "Image understanding", Boolean(selectedVision)],
     ["mcp", "MCP server status", compatible("mcpTools")],
     ["embeddings", "Embeddings", modelExists("embedding", "embeddings", "embed")],
     ["rerank", "Reranking", modelExists("reranker", "rerank")],
@@ -465,7 +468,8 @@ function OmlxDiagnostics({ deviceId, capabilities, config, modelId }: {
         const question = action === "vision" ? "Describe the visible contents of this image."
           : action === "tool-calling" ? input.trim() : "What is two plus two? Answer briefly."
         const result = await previewReachyConversation(deviceId, {
-          question, attachments: attachment ? [attachment] : [], schema
+          question, attachments: attachment ? [attachment] : [], schema,
+          model: action === "vision" ? selectedVision?.id : undefined
         }, active.signal, () => {}, () => {})
         setMessage(result.answer + (result.research?.performed ? "\nWeb research completed." : ""))
       } else {
@@ -508,6 +512,15 @@ function OmlxDiagnostics({ deviceId, capabilities, config, modelId }: {
             {action === "vision" ? "Image" : "Audio file"}
             <Input type="file" disabled={busy} accept={action === "vision" ? "image/png,image/jpeg,image/webp,image/gif" : "audio/*"}
               onChange={event => setFile(event.target.files?.[0])} />
+          </label>
+        )}
+        {action === "vision" && (
+          <label className={labelClass}>
+            Vision model for this diagnostic
+            <select className={selectClass} value={selectedVision?.id || ""} disabled={busy}
+              onChange={event => setVisionModel(event.target.value)}>
+              {visionModels.map(model => <option key={model.id} value={model.id}>{model.id}</option>)}
+            </select>
           </label>
         )}
         <div className="flex gap-2">
