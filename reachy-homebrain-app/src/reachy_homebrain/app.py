@@ -64,6 +64,12 @@ def run_companion(
         store.save(config)
     if not config.device_token:
         config = activate_device(config, store, unit_id=live_unit_id)
+    conversation_root = os.environ.get("HOMEBRAIN_REACHY_CONVERSATION_ROOT")
+    if conversation_root:
+        from .conversation.app import conversation_client
+
+        client_factory = conversation_client(robot, Path(config_path), Path(conversation_root))
+        keep_awake = True
     if keep_awake:
         config = replace(config, safe_shutdown="neutral", safe_disconnect="neutral")
     logging.getLogger().setLevel(getattr(logging, config.log_level))

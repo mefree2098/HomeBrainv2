@@ -124,6 +124,7 @@ class HomeBrainSpeechHandler(HuggingFaceRealtimeHandler):
         self.reply_started_at: float | None = None
         self.replied_locally = False
         self.reply_wake_word: str | None = None
+        self.playback_texts: list[str] = []
 
     def _cancel_reply(self) -> None:
         if self.reply_task is not None and not self.reply_task.done():
@@ -139,6 +140,7 @@ class HomeBrainSpeechHandler(HuggingFaceRealtimeHandler):
         text = spoken_reply(text)
         if not text:
             return
+        self.playback_texts.append(text.casefold())
         try:
             async for audio in reply_frames(text, wake_word, getattr(self.deps, "homebrain_config", None)):
                 await self.output_queue.put_reply(audio)
@@ -215,6 +217,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.homebrain_resolved = False
         self.direct_request = False
         self.is_follow_up = False
+        self.receiving_command = False
         self.stop_requested = False
         self.research_ack: asyncio.Task[None] | None = None
         self.research_ack_played = False
@@ -232,15 +235,18 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.homebrain_resolved = False
         self.direct_request = False
         self.is_follow_up = follow_up
+        self.receiving_command = False
         self.stop_requested = False
         self.replied_locally = False
         self.deps.homebrain_transcript = None
+        self.playback_texts.clear()
 
     def end_turn(self) -> None:
         self.reply_wake_word = None
         self.deps.homebrain_wake_word = None
         self.command_ready = False
         self.direct_request = False
+        self.receiving_command = False
         self.stop_requested = False
         self.deps.homebrain_transcript = None
         self._cancel_reply()
@@ -255,6 +261,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
 
     async def _play_research_ack(self, wake_word: str) -> None:
         try:
+            self.playback_texts.append(RESEARCH_ACK.casefold())
             async with asyncio.timeout(5):
                 async for audio in reply_frames(RESEARCH_ACK, wake_word, self.deps.homebrain_config):
                     await self.output_queue.put_reply(audio)
@@ -287,7 +294,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         return False
 
     def _emit_transcript(self, role: str, text: str, final: bool = True) -> None:
-        if self.reply_wake_word is None or self.stop_requested:
+        if self.reply_wake_word is None or self.stop_requested or not self.receiving_command:
             return
         if role == "user" and final:
             if self.command_ready:

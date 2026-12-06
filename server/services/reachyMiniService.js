@@ -25,6 +25,9 @@ const MAX_SPEECH_LENGTH = 1000;
 // installation flow. Runtime updates never attempt to register a new local app
 // with the daemon; the launcher selects a verified, versioned release itself.
 const REACHY_APP_NAME = 'reachy-homebrain-app';
+const REACHY_CONVERSATION_APP_NAME = 'homebrain_realtime_conversation';
+const managedAppNames = new Set([REACHY_APP_NAME, REACHY_CONVERSATION_APP_NAME]);
+const appUpdateStates = ['staging', 'staged', 'updating'];
 const REACHY_DAEMON_PORT = 8000;
 const MAX_MOTION_DURATION_MS = 5_000;
 const MIN_MOTION_DURATION_MS = 100;
@@ -792,6 +795,15 @@ function isPrivateReachyAddress(value) {
       || normalized.startsWith('feb');
   }
   return false;
+}
+
+function companionAddress(reachy) {
+  return [reachy.companionLanAddress, reachy.daemonAddress].find(isPrivateReachyAddress) || '';
+}
+
+function updateAppName(device) {
+  const name = getReachySettings(device).appManagement?.appName;
+  return managedAppNames.has(name) ? name : REACHY_APP_NAME;
 }
 
 function compareVersions(left, right) {
@@ -1696,7 +1708,7 @@ class ReachyMiniService {
     if (mongoose.connection.readyState !== 1) return [];
     return VoiceDevice.find({
       deviceType: REACHY_DEVICE_TYPE,
-      'settings.reachy.appManagement.state': { $in: ['staging', 'staged', 'updating'] },
+      'settings.reachy.appManagement.state': { $in: appUpdateStates },
       'settings.reachy.appManagement.requestId': { $type: 'string', $ne: '' }
     });
   }
@@ -1733,13 +1745,14 @@ class ReachyMiniService {
           results.push({ deviceId, action: this.scheduleInterruptedUpdateResume(deviceId, management) ? 'scheduled' : 'active' });
           continue;
         }
-        if (!isPrivateReachyAddress(reachy.daemonAddress)) {
+        if (!companionAddress(reachy)) {
           results.push({ deviceId, action: 'waiting_for_private_address' });
           continue;
         }
         try {
           const daemonStatus = await this.getDaemonAppStatus(device);
-          if (daemonStatus.name && daemonStatus.name !== REACHY_APP_NAME) {
+          const appName = updateAppName(device);
+          if (daemonStatus.name && daemonStatus.name !== appName) {
             // An interrupted Reachy transaction never grants authority to stop
             // or replace a different daemon app.
             results.push({ deviceId, action: 'other_app_active', app: daemonStatus.name });
@@ -1747,7 +1760,7 @@ class ReachyMiniService {
           }
           const restartable = daemonStatus.state === 'done'
             || !daemonStatus.raw
-            || (daemonStatus.name === REACHY_APP_NAME && ['error', 'stopping'].includes(daemonStatus.state));
+            || (daemonStatus.name === appName && ['error', 'stopping'].includes(daemonStatus.state));
           if (!restartable) {
             results.push({ deviceId, action: 'waiting_for_reconnect', daemonState: daemonStatus.state });
             continue;
@@ -2611,14 +2624,15 @@ class ReachyMiniService {
       ? 'Reachy onboarding is incomplete.'
       : !this.isConnected(deviceId)
         ? 'Reachy companion is offline.'
-      : !isPrivateReachyAddress(reachy.daemonAddress)
-          ? 'Reachy did not report a valid private-LAN IP address for daemon orchestration.'
+      : !companionAddress(reachy)
+          ? 'Set the robot’s LAN address to enable HomeBrain app updates.'
           : null;
     return {
       deviceId: String(deviceId),
       name: trimString(device.name, 100) || 'Reachy Mini',
       room: trimString(device.room, 100) || null,
       online: this.isConnected(deviceId),
+      lanAddress: reachy.companionLanAddress || null,
       installedVersion,
       installedAggregateSha256,
       latestVersion: manifest.version,
@@ -2653,6 +2667,32 @@ class ReachyMiniService {
       },
       manualReinstallRequired
     };
+  }
+
+  async setCompanionLanAddress(deviceId, value) {
+    const address = trimString(value, 100).replace(/^::ffff:/i, '');
+    if (!isPrivateReachyAddress(address) || address.includes('%')) {
+      throw createServiceError('Enter a private LAN IP address for the Reachy Mini.', 400, 'REACHY_DAEMON_ADDRESS_REJECTED');
+    }
+    const device = await this.getRobot(deviceId);
+    const unitId = normalizeUnitId(getReachySettings(device).unitId, { required: true });
+    if (device.settings?.registered !== true) {
+      throw createServiceError('Complete Reachy pairing before setting its LAN address.', 409, 'REACHY_NOT_ACTIVATED');
+    }
+    await this.verifyDaemonIdentity(device, address);
+    const saved = await VoiceDevice.updateOne({
+      _id: device._id,
+      'settings.registered': true,
+      'settings.reachy.unitId': unitId,
+      'settings.reachy.appManagement.state': { $nin: appUpdateStates }
+    }, {
+      $set: { 'settings.reachy.companionLanAddress': address }
+    });
+    if (!saved.matchedCount) {
+      throw createServiceError('Reachy pairing or update state changed. Try again when the app is ready.', 409,
+        'REACHY_LAN_CONFIGURATION_CONFLICT');
+    }
+    return this.getCompanionStatus(deviceId);
   }
 
   async checkCompanionUpdate(deviceId, options = {}) {
@@ -2762,7 +2802,7 @@ class ReachyMiniService {
         'REACHY_DOWNGRADE_BLOCKED'
       );
     }
-    if (['staging', 'staged', 'updating'].includes(status.state) && status.requestId) {
+    if (appUpdateStates.includes(status.state) && status.requestId) {
       const activeSince = new Date(status.updateStartedAt || status.requestedAt || 0).getTime();
       const locallyActive = this.updateOperations.has(String(deviceId))
         || this.interruptedUpdateResumes.has(String(deviceId))
@@ -2796,6 +2836,14 @@ class ReachyMiniService {
     const requestId = crypto.randomUUID();
     const device = await this.getRobot(deviceId);
     const reachy = getReachySettings(device);
+    const daemonStatus = await this.getDaemonAppStatus(device);
+    if (daemonStatus.name && !managedAppNames.has(daemonStatus.name)) {
+      throw createServiceError(
+        'Start the HomeBrain app on Reachy before installing a HomeBrain update.',
+        409,
+        'REACHY_DAEMON_APP_CONFLICT'
+      );
+    }
     const manifestUrl = trimString(options.manifestUrl, 1000)
       || `/api/reachy-mini/${deviceId}/companion/manifest`;
     const message = {
@@ -2807,6 +2855,7 @@ class ReachyMiniService {
     await this.updateAppManagementState(deviceId, {
       state: 'staging',
       requestId,
+      appName: daemonStatus.name || REACHY_APP_NAME,
       targetVersion: status.latestVersion,
       aggregateSha256: status.aggregateSha256,
       previousVersion: trimString(reachy.appVersion, 100) || null,
@@ -2841,12 +2890,37 @@ class ReachyMiniService {
   }
 
   async requestDaemon(device, method, endpoint, data = undefined, options = {}) {
-    const address = trimString(getReachySettings(device).daemonAddress, 100).replace(/^::ffff:/i, '');
-    if (!isPrivateReachyAddress(address)) {
-      throw createServiceError('Reachy daemon address is not a private IP literal', 409, 'REACHY_DAEMON_ADDRESS_REJECTED');
-    }
-    if (!/^\/api\/apps\/[A-Za-z0-9_./-]*$/.test(endpoint) || endpoint.includes('..')) {
+    const allowed = (method === 'GET' && endpoint === '/api/apps/current-app-status')
+      || (method === 'POST' && (endpoint === '/api/apps/stop-current-app'
+        || [...managedAppNames].some(name => endpoint === `/api/apps/start-app/${name}`)));
+    if (!allowed) {
       throw createServiceError('Reachy daemon endpoint rejected', 500, 'REACHY_DAEMON_PATH_REJECTED');
+    }
+    const address = companionAddress(getReachySettings(device));
+    await this.verifyDaemonIdentity(device, address, options.signal);
+    return this.requestLanDaemon(address, method, endpoint, data, options.signal);
+  }
+
+  async verifyDaemonIdentity(device, address, signal) {
+    const expected = normalizeUnitId(getReachySettings(device).unitId, { required: true });
+    let report;
+    try {
+      report = await this.requestLanDaemon(address, 'GET', '/api/daemon/hardware-id', undefined, signal);
+    } catch (error) {
+      if (signal?.aborted || error.code === 'REACHY_DAEMON_ADDRESS_REJECTED') throw error;
+      throw createServiceError('HomeBrain could not reach the Reachy daemon at this LAN address.', 409,
+        'REACHY_DAEMON_UNREACHABLE');
+    }
+    if (report?.hardware_id !== expected) {
+      throw createServiceError('The daemon at this LAN address belongs to a different Reachy pairing.', 409,
+        'REACHY_DAEMON_IDENTITY_MISMATCH');
+    }
+  }
+
+  async requestLanDaemon(value, method, endpoint, data, signal) {
+    const address = trimString(value, 100).replace(/^::ffff:/i, '');
+    if (!isPrivateReachyAddress(address) || address.includes('%')) {
+      throw createServiceError('Reachy daemon address is not a private IP literal', 409, 'REACHY_DAEMON_ADDRESS_REJECTED');
     }
     const host = net.isIP(address) === 6 ? `[${address}]` : address;
     const response = await axios.request({
@@ -2860,7 +2934,7 @@ class ReachyMiniService {
       maxBodyLength: 1024 * 1024,
       validateStatus: (status) => status >= 200 && status < 300,
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      signal: options.signal
+      signal
     });
     return response.data;
   }
@@ -3304,11 +3378,11 @@ class ReachyMiniService {
     return { state, name, raw: response };
   }
 
-  async waitForDaemonDone(device, signal) {
+  async waitForDaemonDone(device, signal, appName) {
     for (let attempt = 0; attempt < this.daemonStatusPollAttempts; attempt += 1) {
       throwIfUpdateCancelled(signal);
       const status = await this.getDaemonAppStatus(device, signal);
-      if (status.name && status.name !== REACHY_APP_NAME) {
+      if (status.name && status.name !== appName) {
         throw createServiceError(
           `Reachy is running another app (${status.name}); HomeBrain will not stop it`,
           409,
@@ -3323,9 +3397,10 @@ class ReachyMiniService {
 
   async restartManagedApp(device, options = {}) {
     throwIfUpdateCancelled(options.signal);
+    const appName = updateAppName(device);
     let status = await this.getDaemonAppStatus(device, options.signal);
     let releaseAcknowledged = null;
-    if (status.name && status.name !== REACHY_APP_NAME) {
+    if (status.name && status.name !== appName) {
       throw createServiceError(
         `Reachy is running another app (${status.name}); HomeBrain will not stop it`,
         409,
@@ -3336,7 +3411,7 @@ class ReachyMiniService {
     if (['running', 'starting'].includes(status.state)) {
       if (options.safeRelease === false) {
         await this.requestDaemon(device, 'POST', '/api/apps/stop-current-app', undefined, { signal: options.signal });
-        status = await this.waitForDaemonDone(device, options.signal);
+        status = await this.waitForDaemonDone(device, options.signal, appName);
       } else {
         try {
           await this.requestGracefulAppRelease(
@@ -3346,27 +3421,27 @@ class ReachyMiniService {
             { version: options.version, aggregateSha256: options.aggregateSha256 }
           );
           releaseAcknowledged = true;
-          status = await this.waitForDaemonDone(device, options.signal);
+          status = await this.waitForDaemonDone(device, options.signal, appName);
         } catch (error) {
           if (error.code !== 'REACHY_RELEASE_ACK_TIMEOUT') throw error;
           // The ACK and socket can disappear together because the authorized
           // app intentionally exits. A stopped daemon is observable evidence
           // that the release happened; after restart the launcher's durable
           // lastAuthorized receipt is still required before confirmation.
-          status = await this.waitForDaemonDone(device, options.signal);
+          status = await this.waitForDaemonDone(device, options.signal, appName);
           if (status.state !== 'done' && status.raw) throw error;
           releaseAcknowledged = false;
         }
         if (['running', 'starting'].includes(status.state)) {
           await this.requestDaemon(device, 'POST', '/api/apps/stop-current-app', undefined, { signal: options.signal });
-          status = await this.waitForDaemonDone(device, options.signal);
+          status = await this.waitForDaemonDone(device, options.signal, appName);
         }
       }
     } else if (status.state === 'error') {
       await this.requestDaemon(device, 'POST', '/api/apps/stop-current-app', undefined, { signal: options.signal });
-      status = await this.waitForDaemonDone(device, options.signal);
+      status = await this.waitForDaemonDone(device, options.signal, appName);
     } else if (status.state === 'stopping') {
-      status = await this.waitForDaemonDone(device, options.signal);
+      status = await this.waitForDaemonDone(device, options.signal, appName);
     } else if (!['done'].includes(status.state) && status.raw) {
       throw createServiceError(
         `Reachy daemon reported an unsupported app state: ${status.state}`,
@@ -3378,7 +3453,7 @@ class ReachyMiniService {
       throw createServiceError('Reachy app did not stop before restart', 504, 'REACHY_DAEMON_STOP_TIMEOUT');
     }
     throwIfUpdateCancelled(options.signal);
-    await this.requestDaemon(device, 'POST', `/api/apps/start-app/${REACHY_APP_NAME}`, undefined, { signal: options.signal });
+    await this.requestDaemon(device, 'POST', `/api/apps/start-app/${appName}`, undefined, { signal: options.signal });
     return {
       started: true,
       releaseAcknowledged,

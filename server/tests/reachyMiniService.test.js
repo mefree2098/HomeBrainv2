@@ -1029,6 +1029,71 @@ test('daemon state machine refuses to stop another active Reachy app', async () 
   assert.deepEqual(calls, [{ method: 'GET', endpoint: '/api/apps/current-app-status' }]);
 });
 
+test('the saved LAN address must match the pairing before any app command', async (t) => {
+  const { service, device } = connectedService();
+  const reachy = device.settings.reachy;
+  reachy.unitId = '0123456789abcdef';
+  delete reachy.daemonAddress;
+  let hardwareId = 'fedcba9876543210';
+  const requests = [];
+  service.requestLanDaemon = async (address, method, endpoint) => {
+    requests.push({ address, method, endpoint });
+    return { hardware_id: hardwareId };
+  };
+  const save = t.mock.method(VoiceDevice, 'updateOne', async (query, update) => {
+    assert.equal(query['settings.reachy.unitId'], reachy.unitId);
+    reachy.companionLanAddress = update.$set['settings.reachy.companionLanAddress'];
+    return { matchedCount: 1 };
+  });
+
+  await assert.rejects(service.setCompanionLanAddress(DEVICE_ID, '203.0.113.8'), {
+    code: 'REACHY_DAEMON_ADDRESS_REJECTED'
+  });
+  assert.equal(requests.length, 0);
+  await assert.rejects(service.setCompanionLanAddress(DEVICE_ID, '192.168.1.88'), {
+    code: 'REACHY_DAEMON_IDENTITY_MISMATCH'
+  });
+  assert.equal(save.mock.callCount(), 0);
+
+  hardwareId = reachy.unitId;
+  const status = await service.setCompanionLanAddress(DEVICE_ID, '192.168.1.88');
+  assert.equal(status.lanAddress, '192.168.1.88');
+  assert.equal(status.unavailableReason, null);
+
+  hardwareId = 'fedcba9876543210';
+  await assert.rejects(service.requestDaemon(device, 'POST', '/api/apps/stop-current-app'), {
+    code: 'REACHY_DAEMON_IDENTITY_MISMATCH'
+  });
+  assert.deepEqual(requests.at(-1), {
+    address: '192.168.1.88', method: 'GET', endpoint: '/api/daemon/hardware-id'
+  });
+  assert.equal(requests.some(request => request.method === 'POST'), false);
+});
+
+test('a voice app update restarts the same HomeBrain stock app slot', async () => {
+  const { service, device } = connectedService();
+  const appName = 'homebrain_realtime_conversation';
+  const calls = [];
+  service.checkCompanionUpdate = async () => ({
+    state: 'idle', updateAvailable: true, latestVersion: '0.2.0', aggregateSha256: 'b'.repeat(64)
+  });
+  let active = true;
+  service.requestDaemon = async (_device, method, endpoint) => {
+    calls.push([method, endpoint]);
+    if (method === 'GET') return active ? { state: 'running', info: { name: appName } } : null;
+    if (endpoint === '/api/apps/stop-current-app') active = false;
+    return {};
+  };
+  const update = await service.requestCompanionUpdate(DEVICE_ID);
+  assert.equal(update.accepted, true);
+  assert.equal(device.settings.reachy.appManagement.appName, appName);
+  await service.restartManagedApp(device, { safeRelease: false });
+  assert.deepEqual(calls.filter(([method]) => method === 'POST'), [
+    ['POST', '/api/apps/stop-current-app'],
+    ['POST', '/api/apps/start-app/homebrain_realtime_conversation']
+  ]);
+});
+
 test('daemon state machine starts the stable launcher without install/update APIs', async () => {
   const service = new ReachyMiniService();
   const calls = [];
