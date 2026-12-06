@@ -54,7 +54,9 @@ async function pinFor(input, settings, address) {
 
 async function request(address, path, pin, data, timeout = 3500) {
   return axios.request({
-    url: address + path,
+    baseURL: normalizeAddress(address),
+    url: path,
+    allowAbsoluteUrls: false,
     method: data ? 'POST' : 'GET',
     data,
     headers: pin ? { Authorization: `Bearer ${pin}` } : {},
