@@ -63,8 +63,11 @@ class HomeBrain(Tool):
                 ],
             },
             "kind": {"type": "string", "enum": ["device", "scene", "workflow"]},
-            "name": {"type": "string", "description": "Exact device, scene, or workflow name."},
-            "room": {"type": "string", "description": "Exact room when specified or needed to disambiguate."},
+            "name": {
+                "type": "string",
+                "description": "Target in the user's words, such as living room lights.",
+            },
+            "room": {"type": "string", "description": "Room from the request or the conversation, if known."},
             "onOnly": {"type": "boolean", "description": "For list, include only devices that are on."},
             "brightness": {"type": "integer", "minimum": 0, "maximum": 100},
             "question": {"type": "string", "description": "The user's general question, for ask."},

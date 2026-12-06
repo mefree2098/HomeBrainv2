@@ -42,6 +42,30 @@ function fingerprint(command) {
   return createHash('sha256').update(JSON.stringify(command)).digest('hex');
 }
 
+async function controlLightTargets(lights, command, target, context, control) {
+  if (lights.length === 0) throw problem(404, 'No lights remain in the selected target.');
+  const results = new Array(lights.length);
+  let next = 0;
+  // A bounded worker pool keeps rooms responsive without flooding physical integrations.
+  await Promise.all(Array.from({ length: Math.min(4, lights.length) }, async () => {
+    while (next < lights.length) {
+      const index = next++;
+      const light = lights[index];
+      try {
+        await control(id(light), command.action, command.brightness, { command: context });
+        results[index] = { deviceId: id(light), success: true };
+      } catch (_error) {
+        results[index] = { deviceId: id(light), success: false };
+      }
+    }
+  }));
+  const count = results.filter((entry) => entry.success).length;
+  const succeeded = count === results.length;
+  const verb = command.action === 'turn_on' ? 'Turned on' : command.action === 'turn_off' ? 'Turned off' : `Set brightness to ${command.brightness} percent for`;
+  return { state: succeeded ? 'completed' : 'failed', results,
+    message: succeeded ? `${verb} ${target.name}.` : `Only ${count} of ${results.length} lights responded for ${target.name}. Check the remaining lights in HomeBrain.` };
+}
+
 /** Pure orchestration; production adapters supply existing device/workflow engines and MongoDB. */
 class SiriCommandService {
   constructor({ store, devices, workflows, scenes, loadTargets, executeCommand,
@@ -167,28 +191,8 @@ class SiriCommandService {
     }
     const lights = (await this.devices.list()).filter((device) => text(device.type).toLowerCase() === 'light'
       && (command.kind === 'light' ? id(device) === target.id : text(device.room) === target.id));
-    if (lights.length === 0) throw problem(404, 'No lights remain in the selected target.');
-    const results = new Array(lights.length);
-    let next = 0;
-    // A bounded worker pool keeps rooms responsive without flooding physical integrations.
-    await Promise.all(Array.from({ length: Math.min(4, lights.length) }, async () => {
-      while (next < lights.length) {
-        const index = next++;
-        const light = lights[index];
-        try {
-          await this.devices.control(id(light), command.action, command.brightness, { command: context });
-          results[index] = { deviceId: id(light), success: true };
-        } catch (_error) {
-          results[index] = { deviceId: id(light), success: false };
-        }
-      }
-    }));
-    const count = results.filter((entry) => entry.success).length;
-    const succeeded = count === results.length;
-    const verb = command.action === 'turn_on' ? 'Turned on' : command.action === 'turn_off' ? 'Turned off' : `Set brightness to ${command.brightness} percent for`;
-    return { state: succeeded ? 'completed' : 'failed', results,
-      message: succeeded ? `${verb} ${target.name}.` : `Only ${count} of ${results.length} lights responded for ${target.name}. Check the remaining lights in HomeBrain.` };
+    return controlLightTargets(lights, command, target, context, this.devices.control.bind(this.devices));
   }
 }
 
-module.exports = { SiriCommandService, normalizeCommand, fingerprint, problem };
+module.exports = { SiriCommandService, controlLightTargets, normalizeCommand, fingerprint, problem };

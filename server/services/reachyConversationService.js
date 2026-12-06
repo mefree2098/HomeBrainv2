@@ -9,11 +9,14 @@ const sceneService = require('./sceneService');
 const workflowService = require('./workflowService');
 const eventStreamService = require('./eventStreamService');
 const { createSafetyPolicy, id, normal } = require('./appleHome/catalog');
-const { SiriCommandService, problem } = require('./siriCommandService');
+const { SiriCommandService, controlLightTargets, problem } = require('./siriCommandService');
+const { matchingTargets } = require('./reachyTargetMatching');
 const localModel = require('./reachyLocalModelService');
 
+const lightActions = new Set(['turn_on', 'turn_off', 'set_brightness']);
 const actions = {
-  device: new Set(['turn_on', 'turn_off', 'set_brightness']),
+  device: lightActions,
+  room: lightActions,
   scene: new Set(['activate']),
   workflow: new Set(['run'])
 };
@@ -34,8 +37,9 @@ async function loadTargets() {
 function buildTargets(inventory) {
   const safety = createSafetyPolicy(inventory);
   const targets = [];
+  const rooms = new Map();
   for (const device of inventory.devices) {
-    if (!['light', 'switch'].includes(device.type) || !safety.safeDevice(device)) continue;
+    if (!id(device) || !text(device.name) || !['light', 'switch'].includes(device.type) || !safety.safeDevice(device)) continue;
     const supported = ['turn_on', 'turn_off'];
     const brightness = deviceService.supportsBrightnessControl(device);
     if (brightness) supported.push('set_brightness');
@@ -46,6 +50,16 @@ function buildTargets(inventory) {
       ...(brightness && Number.isFinite(device.brightness) ? { brightness: device.brightness } : {}),
       actions: supported
     });
+    const roomId = normal(device.room);
+    if (device.type === 'light' && roomId && roomId !== 'unassigned') {
+      const room = rooms.get(roomId) || {
+        kind: 'room', id: roomId, room: text(device.room), name: `${text(device.room)} lights`,
+        members: [], actions: [...lightActions]
+      };
+      room.members.push(id(device));
+      if (!brightness) room.actions = ['turn_on', 'turn_off'];
+      rooms.set(roomId, room);
+    }
   }
   for (const scene of inventory.scenes) {
     if (!safety.sceneSafe(id(scene))) continue;
@@ -58,28 +72,30 @@ function buildTargets(inventory) {
       aliases: (workflow.voiceAliases || []).filter(alias => typeof alias === 'string').slice(0, 30), actions: ['run']
     });
   }
-  return targets.filter(target => target.id && text(target.name)).sort((a, b) => a.name.localeCompare(b.name));
+  return [...targets, ...rooms.values()].filter(target => target.id && text(target.name))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function matchingTargets(targets, input) {
-  const name = normal(input.name);
-  const room = normal(input.room);
-  return targets.filter(target => (!input.kind || target.kind === input.kind)
-    && (!name || [target.name, ...(target.aliases || [])].some(label => normal(label) === name))
-    && (!room || normal(target.room) === room)
-    && (!input.onOnly || (target.kind === 'device' && target.on === true)));
-}
-
-function publicTarget({ id: _id, aliases: _aliases, ...target }) {
+function publicTarget({ id: _id, aliases: _aliases, members: _members, ...target }) {
   return target;
 }
 
 async function execute(command, selected) {
-  const target = (await loadTargets()).find(entry => entry.kind === selected.kind && entry.id === selected.id);
+  const targets = await loadTargets();
+  const target = targets.find(entry => entry.kind === selected.kind && entry.id === selected.id);
   if (!target?.actions.includes(command.action)) {
     return { state: 'failed', message: 'That action is no longer available to Reachy.' };
   }
   const context = { source: 'reachy_conversation', actor: command.accountId, reason: 'Reachy Conversation tool' };
+  if (target.kind === 'room') {
+    const members = new Set(target.members);
+    if (selected.members.length !== members.size || !selected.members.every(deviceId => members.has(deviceId))) {
+      return { state: 'failed', message: `The lights assigned to ${target.room} changed. Ask again for the updated room.` };
+    }
+    const lights = targets.filter(entry => entry.kind === 'device' && members.has(entry.id));
+    const { state, message } = await controlLightTargets(lights, command, target, context, deviceService.controlDevice.bind(deviceService));
+    return { state, message };
+  }
   if (target.kind === 'device') {
     await deviceService.controlDevice(target.id, command.action, command.brightness, { command: context });
     const verb = command.action === 'turn_on' ? 'Turned on' : command.action === 'turn_off' ? 'Turned off'
@@ -133,7 +149,7 @@ async function invoke(device, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(key => !['operation', 'kind', 'name', 'room', 'onOnly', 'brightness', 'question', 'requestId'].includes(key))
     || ['name', 'room'].some(key => input[key] !== undefined && (typeof input[key] !== 'string' || input[key].length > 120))
-    || (input.kind !== undefined && (typeof input.kind !== 'string' || !Object.hasOwn(actions, input.kind)))
+    || (input.kind !== undefined && !['device', 'scene', 'workflow'].includes(input.kind))
     || (input.onOnly !== undefined && typeof input.onOnly !== 'boolean')) {
     throw problem(400, 'Invalid Conversation tool request.');
   }
@@ -154,13 +170,14 @@ async function invoke(device, input) {
     if (matches.length !== 1) {
       return {
         success: false,
-        message: matches.length ? 'Several targets match. Ask which room the user means.' : 'There is no eligible target by that name.',
+        message: matches.length ? 'Several targets match. Use the conversation context or ask which one the user means.'
+          : 'No HomeBrain target clearly matches. Look up the room or ask the user for a detail.',
         targets: matches.slice(0, 8).map(publicTarget)
       };
     }
     if (!matches[0].actions.includes(operation)) throw problem(400, 'That target does not support this action.');
     output = await runner.start(device, {
-      accountId: id(device), requestId: input.requestId, kind: input.kind,
+      accountId: id(device), requestId: input.requestId, kind: matches[0].kind,
       targetId: matches[0].id, action: operation, brightness: input.brightness
     });
   }

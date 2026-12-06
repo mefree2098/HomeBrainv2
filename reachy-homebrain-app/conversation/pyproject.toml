@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "homebrain-reachy-conversation-tool"
-version = "0.1.0"
+version = "0.1.1"
 description = "HomeBrain tool extension for the stock Reachy Mini Conversation app"
 requires-python = ">=3.11"
 
