@@ -148,7 +148,7 @@ class WakeConversationClient(HomeBrainClient):
                     continue
 
                 now = time.monotonic()
-                speaking = now < self.handler.playback_until
+                speaking = self.handler.playback_pending_frames > 0 or now < self.handler.playback_until
                 thinking = active and self.handler.command_ready and not speaking
                 was_thinking = thinking_since is not None
                 head_offset = None
@@ -164,10 +164,7 @@ class WakeConversationClient(HomeBrainClient):
                     phase = math.tau * (now - thinking_since) / THINKING_CYCLE_SECONDS
                     sway = math.sin(phase)
                     target = rest + np.deg2rad([3 + 7 * sway, 17 + 6 * math.sin(phase - 0.8)])
-                    head_offset = (
-                        math.radians(0.6) * (1 - math.cos(phase)),
-                        math.radians(2.4) * sway,
-                    )
+                    head_offset = (0.9 * (1 - math.cos(phase)), 4.0 * sway)
                 else:
                     target = rest + np.deg2rad([20, -20])
                 if not thinking:

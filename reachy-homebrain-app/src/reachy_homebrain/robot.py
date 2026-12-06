@@ -19,11 +19,6 @@ from .perception import PerceptionError, TrackingCoordinator
 from .protocol import IdempotencyCache, ProtocolError, RobotCommand, utc_timestamp
 from .sdk_compat import create_head_pose
 
-try:
-    from reachy_mini.io.protocol import SetSpeechOffsetsCmd
-except ImportError:  # SDK-free tests
-    SetSpeechOffsetsCmd = None
-
 
 class RobotCommandError(RuntimeError):
     """A semantic command is unsupported or unsafe."""
@@ -171,7 +166,7 @@ class RobotController:
         self._cancel_lock = threading.Lock()
         self._cancel_epoch = 0
         self._motion_revision = 0
-        self._conversation_head_token: tuple[int, int] | None = None
+        self._conversation_head: tuple[tuple[int, int], np.ndarray] | None = None
         self.motor_mode = "unknown"
         self.sleeping = False
         self.face_tracking = False
@@ -580,6 +575,7 @@ class RobotController:
                 pose = np.asarray(self.robot.get_present_antenna_joint_positions(), dtype=np.float64)
                 if pose.shape != (2,) or not np.isfinite(pose).all():
                     return None
+                self._clear_conversation_head()
                 token = (self._cancel_epoch, self._motion_revision)
                 return token, np.clip(pose, -math.pi / 2, math.pi / 2)
         except (AttributeError, AssertionError, OSError, RuntimeError, TypeError, ValueError):
@@ -600,13 +596,23 @@ class RobotController:
                 current_token = (self._cancel_epoch, self._motion_revision)
                 if token != current_token or not self._conversation_motion_enabled():
                     return False
-                if head_offset is not None and SetSpeechOffsetsCmd is not None:
-                    # Reachy applies these offsets after face tracking. Release them during speech.
-                    roll, pitch = head_offset
-                    self.robot.client.send_command(SetSpeechOffsetsCmd(offsets=[0, 0, 0, roll, pitch, 0]))
-                    self._conversation_head_token = token
-                elif self._conversation_head_token == token:
+                if head_offset is None:
                     self._clear_conversation_head()
+                elif self._conversation_head is None:
+                    with suppress(
+                        AttributeError, AssertionError, ConnectionClosed, OSError, RuntimeError,
+                        TypeError, ValueError,
+                    ):
+                        pose = np.asarray(self.robot.get_current_head_pose(), dtype=np.float64)
+                        if pose.shape == (4, 4) and np.isfinite(pose).all():
+                            self._conversation_head = (token, pose)
+                    if self._conversation_head is not None:
+                        self.tracking.blend_conversation_motion(True)
+                if head_offset is not None and self._conversation_head is not None:
+                    roll, pitch = head_offset
+                    head = self._conversation_head[1] @ _head_pose(roll_deg=roll, pitch_deg=pitch)
+                    self.robot.set_target(head=head, antennas=antennas)
+                    return True
                 if antennas is not None:
                     self.robot.set_target_antenna_joint_positions(antennas.tolist())
                 return True
@@ -615,18 +621,23 @@ class RobotController:
         finally:
             self._lock.release()
 
-    def _clear_conversation_head(self) -> None:
-        # Called under the cancellation lock to prevent stale offsets from replacing the reset.
-        if self._conversation_head_token is not None and SetSpeechOffsetsCmd is not None:
+    def _clear_conversation_head(self, *, restore_pose: bool = True) -> None:
+        # The cancellation lock keeps the last thinking target from replacing the restored pose.
+        if self._conversation_head is None:
+            return
+        _, rest = self._conversation_head
+        self._conversation_head = None
+        if restore_pose:
             with suppress(AttributeError, ConnectionClosed, OSError, RuntimeError):
-                self.robot.client.send_command(SetSpeechOffsetsCmd(offsets=[0.0] * 6))
-                self._conversation_head_token = None
+                self.robot.set_target_head_pose(rest)
+        with suppress(AttributeError, ConnectionClosed, OSError, RuntimeError):
+            self.tracking.blend_conversation_motion(False)
 
     def end_conversation_motion(self, token: tuple[int, int]) -> None:
         with self._cancel_lock:
             if token == (self._cancel_epoch, self._motion_revision):
                 self._motion_revision += 1
-            if self._conversation_head_token == token:
+            if self._conversation_head is not None and self._conversation_head[0] == token:
                 self._clear_conversation_head()
 
     def _stop(self, _parameters: Mapping[str, Any]) -> dict[str, Any]:
@@ -646,7 +657,7 @@ class RobotController:
         """Stop SDK-uploaded moves and audio without invalidating daemon admission."""
 
         with self._cancel_lock:
-            self._clear_conversation_head()
+            self._clear_conversation_head(restore_pose=False)
         errors: list[Exception] = []
         cancel = getattr(self.robot, "cancel_move", None)
         if callable(cancel):
