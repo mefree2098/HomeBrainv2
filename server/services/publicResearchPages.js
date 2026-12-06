@@ -1,5 +1,6 @@
-const axios = require('axios');
 const dns = require('node:dns').promises;
+const http = require('node:http');
+const https = require('node:https');
 const { BlockList, isIP } = require('node:net');
 const { problem, text } = require('./localModelHttp');
 
@@ -20,6 +21,7 @@ const pageTypes = new Set(['text/html', 'application/xhtml+xml', 'text/plain', '
 const MAX_BYTES = 2 * 1024 * 1024;
 
 function isPublic(address, family) {
+  if (isIP(address) !== family) return false;
   if (family === 4) return !nonPublic.check(address, 'ipv4');
   return family === 6 && publicV6.check(address, 'ipv6') && !nonPublic.check(address, 'ipv6');
 }
@@ -57,21 +59,7 @@ async function fetchPublic(value, { signal, timeout = 12000, image = false } = {
     if (!addresses.length || addresses.some(record => !isPublic(record.address, record.family))) {
       throw problem(400, 'The webpage resolves to a private or special-use address.');
     }
-    const response = await axios.get(url, {
-      signal: active, proxy: false, timeout, maxRedirects: 0, maxContentLength: MAX_BYTES,
-      responseType: 'arraybuffer', validateStatus: () => true,
-      // Pin this request to the vetted addresses while preserving the host and TLS name.
-      lookup: (_host, options, callback) => {
-        const allowed = options.family ? addresses.filter(record => record.family === options.family) : addresses;
-        if (!allowed.length) return callback(problem(502, 'No compatible public address was found.'));
-        if (options.all) return callback(null, allowed);
-        return callback(null, allowed[0].address, allowed[0].family);
-      },
-      headers: {
-        Accept: image ? 'image/png,image/jpeg,image/webp,image/gif' : 'text/html,text/plain,text/markdown',
-        'User-Agent': 'HomeBrainResearch/1.0'
-      }
-    });
+    const response = await requestPublicAddress(parsed, addresses, active, image);
     if (redirectStatus.has(response.status) && response.headers.location) {
       url = publicUrl(new URL(response.headers.location, url).href);
       continue;
@@ -82,6 +70,69 @@ async function fetchPublic(value, { signal, timeout = 12000, image = false } = {
     return { url, mime, data: Buffer.from(response.data) };
   }
   throw problem(502, 'The webpage returned too many redirects.');
+}
+
+async function requestPublicAddress(url, addresses, signal, image) {
+  const secure = url.protocol === 'https:';
+  const originalHost = url.hostname.replace(/^\[|\]$/g, '');
+  let lastError;
+  for (const address of [...addresses].sort((left, right) => left.family - right.family).slice(0, 3)) {
+    signal.throwIfAborted();
+    try {
+      return await new Promise((resolve, reject) => {
+        // The socket destination is an already-vetted IP. The public hostname
+        // is used only for HTTP virtual hosting and certificate verification.
+        const request = (secure ? https : http).request({
+          hostname: address.address,
+          family: address.family,
+          port: secure ? 443 : 80,
+          method: 'GET',
+          path: url.pathname + url.search,
+          agent: false,
+          ...(secure && !isIP(originalHost) ? { servername: originalHost } : {}),
+          signal,
+          headers: {
+            Host: url.host,
+            Accept: image ? 'image/png,image/jpeg,image/webp,image/gif' : 'text/html,text/plain,text/markdown',
+            'Accept-Encoding': 'identity',
+            'User-Agent': 'HomeBrainResearch/1.0'
+          }
+        }, response => {
+          void readPublicResponse(response).then(resolve, reject);
+        });
+        request.once('error', reject);
+        request.end();
+      });
+    } catch (error) {
+      if (signal.aborted || error.status) throw error;
+      lastError = error;
+    }
+  }
+  throw problem(502, lastError?.code === 'ETIMEDOUT' ? 'The public website did not respond in time.' : 'Could not reach the public website.');
+}
+
+async function readPublicResponse(response) {
+  const result = { status: response.statusCode, headers: response.headers };
+  if (result.status !== 200) {
+    response.destroy();
+    return result;
+  }
+  try {
+    const encoding = text(response.headers['content-encoding']).toLowerCase();
+    if (encoding && encoding !== 'identity') throw problem(415, 'The public website used an unsupported content encoding.');
+    if (Number(response.headers['content-length']) > MAX_BYTES) throw problem(413, 'The public response exceeded 2 MB.');
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response) {
+      size += chunk.length;
+      if (size > MAX_BYTES) throw problem(413, 'The public response exceeded 2 MB.');
+      chunks.push(chunk);
+    }
+    return { ...result, data: Buffer.concat(chunks, size) };
+  } catch (error) {
+    response.destroy();
+    throw error;
+  }
 }
 
 const skipped = new Set(['script', 'style', 'svg', 'noscript', 'nav', 'footer', 'aside', 'template', 'form']);

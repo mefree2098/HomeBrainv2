@@ -1,14 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const https = require('node:https');
 const { Readable } = require('node:stream');
-const { once } = require('node:events');
+const { EventEmitter, once } = require('node:events');
 const dns = require('node:dns');
 const { OmlxProvider, collectChat } = require('../services/omlxProvider');
 const { researchAnswer, ResearchTurn, publicQuery, citationText } = require('../services/omlxResearch');
 const { settingsFor } = require('../services/omlxSettings');
 const { embed, rerank, prepareAttachments, parseFile, documentText, transcribe } = require('../services/omlxFiles');
-const { publicUrl, isPublic, pageText } = require('../services/publicResearchPages');
+const { publicUrl, isPublic, pageText, fetchPublic } = require('../services/publicResearchPages');
 const { structuredAnswer } = require('../services/reachyLocalModelService');
 const local = require('../services/localModelHttp');
 
@@ -211,6 +212,28 @@ test('extracts webpage text and publication metadata without retaining script in
   assert.equal(page.title, 'Official');
   assert.equal(page.content, 'Announcement.');
   assert.equal(page.publishedAt, '2026-12-04T08:00:00Z');
+});
+
+test('connects to the vetted public IP and blocks a redirect to a private address', async (t) => {
+  t.mock.method(dns.promises, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+  const calls = [];
+  t.mock.method(https, 'request', (options, onResponse) => {
+    calls.push(options);
+    const request = new EventEmitter();
+    request.end = () => {
+      const response = Readable.from([]);
+      response.statusCode = 302;
+      response.headers = { location: 'http://192.168.1.1/private' };
+      onResponse(response);
+    };
+    return request;
+  });
+  await assert.rejects(fetchPublic(searchUrl), { status: 400 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].hostname, '93.184.216.34');
+  assert.equal(calls[0].servername, 'www.example.org');
+  assert.equal(calls[0].headers.Host, 'www.example.org');
+  assert.equal(calls[0].agent, false);
 });
 
 test('validates native structured output and makes only one correction attempt', async () => {
