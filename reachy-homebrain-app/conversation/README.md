@@ -2,7 +2,7 @@
 
 These files extend the stock Reachy Mini Conversation app. They use the existing HomeBrain pairing on the same robot, which must be active before the tool can connect.
 
-1. Install HomeBrain's managed companion 0.1.6 and the official Reachy Mini Conversation app. Build this directory with `uv build --wheel`, copy the wheel to Reachy, and install it with `/venvs/apps_venv/bin/python3 -m pip install homebrain_reachy_conversation_tool-0.3.12-py3-none-any.whl`.
+1. Install HomeBrain's managed companion 0.1.6 and the official Reachy Mini Conversation app. Build this directory with `uv build --wheel`, copy the wheel to Reachy, and install it with `/venvs/apps_venv/bin/python3 -m pip install homebrain_reachy_conversation_tool-0.3.13-py3-none-any.whl`.
 2. Copy `profile.md` into `user_personalities/homebrain/profile.md` inside the Conversation instance. On a Wireless robot this is typically under `~/.config/reachy_mini/conversation_app/`. Select **HomeBrain** in the official app.
 3. In HomeBrain, open **Reachy Mini**, select the robot, and enable **HomeBrain tools** in **Reachy Conversation**.
 
@@ -16,4 +16,8 @@ Launch `homebrain_realtime_conversation` on Reachy. The app checks trained wake 
 
 Say a wake phrase and pause for the ready chime, or continue directly into a request. The robot preserves the start of the request when you say both together. After a spoken reply, it accepts a follow-up for six seconds with the same profile. A new confirmed wake phrase selects its own profile. When web research takes time, the robot says “Let me research that” in the current voice.
 
+Say “stop listening” or “shut up” to end the current conversation. You can say either during a reply or while the robot is waiting for a follow-up. To start another conversation, say a wake phrase.
+
 For general questions, enter a local model server IP address and optional port, enter a PIN or API key if that server requires one, and discover its models. Select a model and save the personality prompt. HomeBrain sends general questions and that prompt to the selected server. With an empty model configuration, the HomeBrain personality uses the stock Conversation service for general answers.
+
+For questions such as “What’s the weather today?”, HomeBrain uses the location saved in its general settings. The chosen local model turns the saved forecast into a spoken answer.

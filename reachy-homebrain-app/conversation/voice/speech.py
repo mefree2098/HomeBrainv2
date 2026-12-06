@@ -16,6 +16,8 @@ from reachy_mini_conversation_app.tools.homebrain import HomeBrain, ask_local
 
 from reachy_homebrain.config import HomeBrainConfig, SecureConfigStore
 
+from .wake import spoken_stop_command
+
 LOGGER = logging.getLogger(__name__)
 CONFIG_PATH = Path.home() / ".config" / "homebrain-reachy" / "config.json"
 SAMPLE_RATE = 16000
@@ -31,6 +33,9 @@ LIGHT_TARGET = re.compile(r"\b(?:lights?|lamps?|bulbs?|lightbulbs?|lighting)\b")
 EXTRA_REQUEST = re.compile(r"[,;:]|\b(?:and|or|then|except|unless|instead|without|because|if)\b")
 RESEARCH_REQUEST = re.compile(
     r"\b(?:latest|newest|most recent|look up|search (?:for|(?:the )?(?:web|internet)))\b"
+)
+WEATHER_QUESTION = re.compile(
+    r"^(?:what(?:'s| is)|how(?:'s| is)|tell me|give me|show me)\b.*\b(?:weather|forecast)\b"
 )
 FOLLOW_UP_QUESTION = re.compile(r"^(?:and )?(?:who|what|when|where|why|which|how)\b")
 
@@ -198,6 +203,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.homebrain_resolved = False
         self.direct_request = False
         self.is_follow_up = False
+        self.stop_requested = False
         self.research_ack: asyncio.Task[None] | None = None
         self.research_ack_played = False
         self.deps.homebrain_command_allowed = lambda: self.command_ready and not self.direct_request
@@ -214,6 +220,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.homebrain_resolved = False
         self.direct_request = False
         self.is_follow_up = follow_up
+        self.stop_requested = False
         self.replied_locally = False
         self.deps.homebrain_transcript = None
 
@@ -222,6 +229,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.deps.homebrain_wake_word = None
         self.command_ready = False
         self.direct_request = False
+        self.stop_requested = False
         self.deps.homebrain_transcript = None
         self._cancel_reply()
         if self.research_ack is not None:
@@ -267,7 +275,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         return False
 
     def _emit_transcript(self, role: str, text: str, final: bool = True) -> None:
-        if self.reply_wake_word is None:
+        if self.reply_wake_word is None or self.stop_requested:
             return
         if role == "user" and final:
             if self.command_ready:
@@ -278,11 +286,15 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
             normalized = " ".join(text.casefold().split()).strip(".,!? ")
             if not normalized or normalized == self.reply_wake_word.casefold().removeprefix("hey "):
                 return
+            if spoken_stop_command(normalized):
+                self.stop_requested = True
+                return
             self.command_ready = True
             light = spoken_light_command(text)
             if (
                 light is not None
                 or RESEARCH_REQUEST.search(normalized)
+                or WEATHER_QUESTION.search(normalized)
                 or (self.is_follow_up and FOLLOW_UP_QUESTION.search(normalized))
             ):
                 super()._emit_transcript(role, text, final)

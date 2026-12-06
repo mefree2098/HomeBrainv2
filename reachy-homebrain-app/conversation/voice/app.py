@@ -68,6 +68,7 @@ class WakeConversationClient(HomeBrainClient):
         self.reply_deadline = 0.0
         self.rearm_at = 0.0
         self.confirmation: asyncio.Task[WakeCheck] | None = None
+        self.stop_confirmation: asyncio.Task[bool] | None = None
         self.wake_candidate: WakeCandidate | None = None
         self.follow_up: tuple[str, float] | None = None
         self.follow_up_voice: str | None = None
@@ -133,6 +134,9 @@ class WakeConversationClient(HomeBrainClient):
         if self.confirmation is not None:
             self.confirmation.cancel()
             self.confirmation = None
+        if self.stop_confirmation is not None:
+            self.stop_confirmation.cancel()
+            self.stop_confirmation = None
         self.following_audio.clear()
         self.transcription_buffer.clear()
         self.wake_command_audio.clear()
@@ -234,12 +238,6 @@ class WakeConversationClient(HomeBrainClient):
             await self._start_wake_command(pcm)
         else:
             LOGGER.info("Continuing the conversation with %s", phrase)
-            connection = self.handler.connection
-            if connection is not None:
-                try:
-                    await asyncio.wait_for(connection.input_audio_buffer.clear(), timeout=0.75)
-                except Exception as error:
-                    LOGGER.debug("Could not clear the transcription buffer: %s", type(error).__name__)
             await self._transcribe_pcm(pcm)
 
     async def _start_wake_command(self, pcm: bytes) -> None:
@@ -262,6 +260,9 @@ class WakeConversationClient(HomeBrainClient):
 
     async def _continue_turn(self, pcm: bytes, now: float) -> None:
         handler = self.handler
+        if handler.stop_requested or (handler.command_ready and self._stop_during_reply(pcm)):
+            await self._stop_conversation()
+            return
         if not handler.command_ready and now < self.capture_deadline:
             if self.capture_flushed:
                 return
@@ -300,6 +301,26 @@ class WakeConversationClient(HomeBrainClient):
         if not finished_reply and handler.connection is not None:
             # Discard a partial utterance or late transcription before the next wake.
             await handler._restart_session()
+
+    def _stop_during_reply(self, pcm: bytes) -> bool:
+        if self.stop_confirmation is not None and self.stop_confirmation.done():
+            confirmed = self.stop_confirmation.result()
+            self.stop_confirmation = None
+            if confirmed:
+                return True
+        audio = self.verifier.stop_candidate(pcm, self.command_threshold)
+        if audio and self.stop_confirmation is None:
+            self.stop_confirmation = asyncio.create_task(asyncio.to_thread(self.verifier.confirm_stop, audio))
+        return False
+
+    async def _stop_conversation(self) -> None:
+        self.handler.end_turn()
+        self._clear_wake_history()
+        await self.stream.clear_audio_queue()
+        self.rearm_at = time.monotonic() + ECHO_TAIL_SECONDS
+        LOGGER.info("Stopped listening by voice command")
+        if self.handler.connection is not None:
+            await self.handler._restart_session()
 
     async def _finish_capture(self) -> bool:
         if (
