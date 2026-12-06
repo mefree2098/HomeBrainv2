@@ -269,6 +269,49 @@ function apiError(error: unknown, fallback: string): Error {
   return new Error(fallback)
 }
 
+export interface ReachyConversationSettings {
+  enabled: boolean
+  address: string
+  model: string
+  provider: string
+  systemPrompt: string
+  pinSaved: boolean
+}
+
+function conversationPath(id: string) {
+  return `/api/reachy-mini/${encodeURIComponent(id)}/conversation`
+}
+
+export async function getReachyConversationSettings(id: string, signal?: AbortSignal): Promise<ReachyConversationSettings> {
+  try {
+    const { data } = await api.get(`${conversationPath(id)}/settings`, { signal })
+    return (data as { settings: ReachyConversationSettings }).settings
+  } catch (error) {
+    throw apiError(error, "Unable to load Conversation settings")
+  }
+}
+
+export async function discoverReachyConversationModels(id: string, input: { address: string; pin?: string }) {
+  try {
+    const { data } = await api.post(`${conversationPath(id)}/models`, input)
+    return data as { address: string; provider: string; models: string[] }
+  } catch (error) {
+    throw apiError(error, "Unable to discover local models")
+  }
+}
+
+export async function saveReachyConversationSettings(
+  id: string,
+  input: Pick<ReachyConversationSettings, "enabled" | "address" | "model" | "systemPrompt"> & { pin?: string }
+): Promise<ReachyConversationSettings> {
+  try {
+    const { data } = await api.put(`${conversationPath(id)}/settings`, input)
+    return (data as { settings: ReachyConversationSettings }).settings
+  } catch (error) {
+    throw apiError(error, "Unable to save Conversation settings")
+  }
+}
+
 export async function getReachyMiniDevices(): Promise<ReachyMiniDevicesResponse> {
   try {
     const response = await api.get("/api/reachy-mini")

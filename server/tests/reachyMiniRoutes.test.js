@@ -138,6 +138,30 @@ test('onboarding package credentials are header-only and ignore query secrets', 
   });
 });
 
+test('stock Conversation requires a paired robot token even when the tool is enabled', async (t) => {
+  const token = 'test-reachy-token';
+  const device = {
+    _id: DEVICE_ID, deviceType: 'robot',
+    settings: {
+      registered: true,
+      deviceTokenHash: hashDeviceToken(token),
+      reachy: { conversation: { enabled: false } }
+    }
+  };
+  t.mock.method(VoiceDevice, 'findById', async () => device);
+  const handler = routeHandler('/:deviceId/conversation', 'post');
+
+  const unauthorized = fakeResponse();
+  await handler(fakeRequest({ 'x-homebrain-claim-token': 'wrong-credential' }), unauthorized);
+  assert.equal(unauthorized.statusCode, 403);
+  assert.match(unauthorized.body.message, /invalid reachy device token/i);
+
+  const disabled = fakeResponse();
+  await handler(fakeRequest({ 'x-homebrain-device-token': token }), disabled);
+  assert.equal(disabled.statusCode, 403);
+  assert.match(disabled.body.message, /disabled/i);
+});
+
 test('bootstrap route authorizes header claim and generated script retains no secret', async (t) => {
   const originalFindById = VoiceDevice.findById;
   t.after(() => { VoiceDevice.findById = originalFindById; });

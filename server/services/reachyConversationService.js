@@ -1,0 +1,174 @@
+const VoiceDevice = require('../models/VoiceDevice');
+const Device = require('../models/Device');
+const DeviceGroup = require('../models/DeviceGroup');
+const Scene = require('../models/Scene');
+const Workflow = require('../models/Workflow');
+const Command = require('../models/ReachyConversationCommand');
+const deviceService = require('./deviceService');
+const sceneService = require('./sceneService');
+const workflowService = require('./workflowService');
+const eventStreamService = require('./eventStreamService');
+const { createSafetyPolicy, id, normal } = require('./appleHome/catalog');
+const { SiriCommandService, problem } = require('./siriCommandService');
+const localModel = require('./reachyLocalModelService');
+
+const actions = {
+  device: new Set(['turn_on', 'turn_off', 'set_brightness']),
+  scene: new Set(['activate']),
+  workflow: new Set(['run'])
+};
+const text = value => typeof value === 'string' ? value.trim() : '';
+const settingsFor = device => device.settings?.reachy?.conversation || {};
+
+async function loadTargets() {
+  const [devices, safetyDevices, scenes, workflows, groups] = await Promise.all([
+    deviceService.getAllDevices({}, { compactInventory: true }),
+    Device.find({}).select('_id type groups properties').lean(),
+    Scene.find({}).lean(),
+    Workflow.find({ enabled: true }).lean(),
+    DeviceGroup.find({}).lean()
+  ]);
+  return buildTargets({ devices, safetyDevices, scenes, workflows, groups });
+}
+
+function buildTargets(inventory) {
+  const safety = createSafetyPolicy(inventory);
+  const targets = [];
+  for (const device of inventory.devices) {
+    if (!['light', 'switch'].includes(device.type) || !safety.safeDevice(device)) continue;
+    const supported = ['turn_on', 'turn_off'];
+    const brightness = deviceService.supportsBrightnessControl(device);
+    if (brightness) supported.push('set_brightness');
+    targets.push({
+      kind: 'device', id: id(device), name: device.name, room: device.room || '',
+      type: device.type, online: device.isOnline !== false,
+      on: typeof device.status === 'boolean' ? device.status : null,
+      ...(brightness && Number.isFinite(device.brightness) ? { brightness: device.brightness } : {}),
+      actions: supported
+    });
+  }
+  for (const scene of inventory.scenes) {
+    if (!safety.sceneSafe(id(scene))) continue;
+    targets.push({ kind: 'scene', id: id(scene), name: scene.name, room: scene.room || '', actions: ['activate'] });
+  }
+  for (const workflow of inventory.workflows) {
+    if (!safety.workflowSafe(id(workflow))) continue;
+    targets.push({
+      kind: 'workflow', id: id(workflow), name: workflow.name, room: workflow.room || '',
+      aliases: (workflow.voiceAliases || []).filter(alias => typeof alias === 'string').slice(0, 30), actions: ['run']
+    });
+  }
+  return targets.filter(target => target.id && text(target.name)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function matchingTargets(targets, input) {
+  const name = normal(input.name);
+  const room = normal(input.room);
+  return targets.filter(target => (!input.kind || target.kind === input.kind)
+    && (!name || [target.name, ...(target.aliases || [])].some(label => normal(label) === name))
+    && (!room || normal(target.room) === room)
+    && (!input.onOnly || (target.kind === 'device' && target.on === true)));
+}
+
+function publicTarget({ id: _id, aliases: _aliases, ...target }) {
+  return target;
+}
+
+async function execute(command, selected) {
+  const target = (await loadTargets()).find(entry => entry.kind === selected.kind && entry.id === selected.id);
+  if (!target?.actions.includes(command.action)) {
+    return { state: 'failed', message: 'That action is no longer available to Reachy.' };
+  }
+  const context = { source: 'reachy_conversation', actor: command.accountId, reason: 'Reachy Conversation tool' };
+  if (target.kind === 'device') {
+    await deviceService.controlDevice(target.id, command.action, command.brightness, { command: context });
+    const verb = command.action === 'turn_on' ? 'Turned on' : command.action === 'turn_off' ? 'Turned off'
+      : `Set brightness to ${command.brightness} percent for`;
+    return { state: 'completed', message: `${verb} ${target.name}.` };
+  }
+  const result = target.kind === 'scene'
+    ? await sceneService.activateScene(target.id, { waitForCompletion: true, command: context })
+    : await workflowService.executeWorkflow(target.id, {
+      triggerType: 'manual', triggerSource: context.source, context: { commandContext: context }
+    });
+  const succeeded = target.kind === 'scene'
+    ? result.status === 'success' && !result.actionResults?.some(action => action.success === false || action.status === 'failed')
+    : result.success === true;
+  return succeeded
+    ? { state: 'completed', message: `${target.kind === 'scene' ? 'Activated' : 'Finished'} ${target.name}.` }
+    : { state: 'failed', message: `HomeBrain could not complete ${target.name}.` };
+}
+
+const commandKey = (deviceId, requestId) => `${deviceId}:${requestId}`;
+let expiryIndex;
+const runner = new SiriCommandService({
+  actions,
+  loadTargets,
+  executeCommand: execute,
+  store: {
+    async create({ userId, ...record }) {
+      expiryIndex ||= Command.collection.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+        .catch(error => { expiryIndex = undefined; throw error; });
+      await expiryIndex;
+      // MongoDB's unique _id enforces deduplication even with autoIndex disabled.
+      return Command.create({ _id: commandKey(userId, record.requestId), ...record });
+    },
+    get: (deviceId, requestId) => Command.findById(commandKey(deviceId, requestId)).lean(),
+    update: (deviceId, requestId, fields) => Command.updateOne({ _id: commandKey(deviceId, requestId) }, { $set: fields })
+  }
+});
+
+async function saveSettings(device, input) {
+  const current = settingsFor(device);
+  const next = await localModel.prepareSettings(current, input);
+  const result = await VoiceDevice.updateOne({ _id: device._id, deviceType: 'robot' },
+    { $set: { 'settings.reachy.conversation': next } });
+  if (!result.matchedCount) throw problem(404, 'Reachy Mini not found.');
+  return localModel.publicSettings(next);
+}
+
+async function invoke(device, input) {
+  const settings = settingsFor(device);
+  if (settings.enabled !== true) throw problem(403, 'Conversation tools are disabled for this Reachy.');
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some(key => !['operation', 'kind', 'name', 'room', 'onOnly', 'brightness', 'question', 'requestId'].includes(key))
+    || ['name', 'room'].some(key => input[key] !== undefined && (typeof input[key] !== 'string' || input[key].length > 120))
+    || (input.kind !== undefined && (typeof input.kind !== 'string' || !Object.hasOwn(actions, input.kind)))
+    || (input.onOnly !== undefined && typeof input.onOnly !== 'boolean')) {
+    throw problem(400, 'Invalid Conversation tool request.');
+  }
+  const operation = input.operation;
+  let output;
+  if (operation === 'ask') {
+    output = await localModel.answerQuestion(input.question, settings);
+  } else if (operation === 'command_status') {
+    output = await runner.get(device, input.requestId);
+  } else if (operation === 'list') {
+    const matches = matchingTargets(await loadTargets(), input);
+    output = { count: matches.length, targets: matches.slice(0, 30).map(publicTarget) };
+  } else {
+    if (!text(input.name) || !Object.hasOwn(actions, input.kind) || !actions[input.kind].has(operation)) {
+      throw problem(400, 'Select a supported action and a named HomeBrain target.');
+    }
+    const matches = matchingTargets(await loadTargets(), { ...input, onOnly: false });
+    if (matches.length !== 1) {
+      return {
+        success: false,
+        message: matches.length ? 'Several targets match. Ask which room the user means.' : 'There is no eligible target by that name.',
+        targets: matches.slice(0, 8).map(publicTarget)
+      };
+    }
+    if (!matches[0].actions.includes(operation)) throw problem(400, 'That target does not support this action.');
+    output = await runner.start(device, {
+      accountId: id(device), requestId: input.requestId, kind: input.kind,
+      targetId: matches[0].id, action: operation, brightness: input.brightness
+    });
+  }
+  void eventStreamService.publishSafe({
+    type: 'reachy.conversation_tool', source: 'reachy', category: 'robot',
+    payload: { deviceId: id(device), operation, kind: input.kind || null, count: output.count ?? null, state: output.state || null }
+  });
+  return output;
+}
+
+module.exports = { settingsFor, saveSettings, invoke, buildTargets, matchingTargets };

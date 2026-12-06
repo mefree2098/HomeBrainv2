@@ -9,6 +9,8 @@ const { promisify } = require('node:util');
 const reachyMiniService = require('../services/reachyMiniService');
 const reachyMiniPackageService = require('../services/reachyMiniPackageService');
 const reachySnapshotService = require('../services/reachySnapshotService');
+const reachyConversationService = require('../services/reachyConversationService');
+const reachyLocalModelService = require('../services/reachyLocalModelService');
 const { requireUser, requireAdmin } = require('./middlewares/auth');
 const { validateDeviceAccess } = require('../services/voiceDeviceLifecycleService');
 const { getRequestOrigin, toWebSocketOrigin } = require('../utils/publicOrigin');
@@ -54,6 +56,13 @@ const readRateLimit = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, message: 'Reachy read rate limit exceeded. Please retry shortly.' }
+});
+const conversationRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many Reachy Conversation tool requests.' }
 });
 // A runtime release currently contains 18 files. This bounded IP-wide budget
 // permits over 60 complete 19-request updates per minute for fleets behind one
@@ -531,6 +540,50 @@ router.get('/:deviceId/snapshots/:snapshotId', readRateLimit, admin, async (req,
     return res.status(200).send(buffer);
   } catch (error) {
     return sendError(res, error, 'Failed to read Reachy snapshot');
+  }
+});
+
+router.get('/:deviceId/conversation/settings', readRateLimit, admin, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, settings: reachyLocalModelService.publicSettings(reachyConversationService.settingsFor(device)) });
+  } catch (error) {
+    return sendError(res, error, 'Failed to read Reachy Conversation settings');
+  }
+});
+
+router.post('/:deviceId/conversation/models', conversationRateLimit, admin, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const models = await reachyLocalModelService.discoverModels(req.body || {}, reachyConversationService.settingsFor(device));
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, ...models });
+  } catch (error) {
+    return sendError(res, error, 'Failed to discover local models');
+  }
+});
+
+router.put('/:deviceId/conversation/settings', conversationRateLimit, admin, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const settings = await reachyConversationService.saveSettings(device, req.body);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, settings });
+  } catch (error) {
+    return sendError(res, error, 'Failed to save Reachy Conversation settings');
+  }
+});
+
+router.post('/:deviceId/conversation', conversationRateLimit, async (req, res) => {
+  try {
+    const device = await authorizeSteadyReachyDevice(req, res);
+    if (!device) return undefined;
+    const result = await reachyConversationService.invoke(device, req.body);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendError(res, error, 'Failed to run the Reachy Conversation tool');
   }
 });
 
