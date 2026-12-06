@@ -220,7 +220,6 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.receiving_command = False
         self.stop_requested = False
         self.research_ack: asyncio.Task[None] | None = None
-        self.research_ack_played = False
         self.deps.homebrain_command_allowed = lambda: self.command_ready and not self.direct_request
         self.deps.homebrain_on_research = self._start_research_ack
 
@@ -230,7 +229,6 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.reply_task = None
         self.reply_started_at = None
         self.research_ack = None
-        self.research_ack_played = False
         self.command_ready = False
         self.homebrain_resolved = False
         self.direct_request = False
@@ -249,6 +247,8 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.receiving_command = False
         self.stop_requested = False
         self.deps.homebrain_transcript = None
+        self._in_flight_tool_calls.clear()
+        self._tool_batch_needs_response = False
         self._cancel_reply()
         if self.research_ack is not None:
             self.research_ack.cancel()
@@ -263,16 +263,17 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         try:
             self.playback_texts.append(RESEARCH_ACK.casefold())
             async with asyncio.timeout(5):
+                started = False
                 async for audio in reply_frames(RESEARCH_ACK, wake_word, self.deps.homebrain_config):
                     await self.output_queue.put_reply(audio)
-                    self.research_ack_played = True
+                    if not started:
+                        LOGGER.info("Queued the research acknowledgment for %s", wake_word)
+                        started = True
         except (aiohttp.ClientError, TimeoutError, OSError, ValueError) as error:
-            LOGGER.debug("Research acknowledgment unavailable: %s", type(error).__name__)
+            LOGGER.warning("Research acknowledgment unavailable for %s: %s", wake_word, type(error).__name__)
 
     async def _receive_reply(self, text: str, wake_word: str | None) -> None:
         if self.research_ack is not None and not self.research_ack.done():
-            if not self.research_ack_played:
-                self.research_ack.cancel()
             await asyncio.gather(self.research_ack, return_exceptions=True)
         await super()._receive_reply(text, wake_word)
 
@@ -339,6 +340,8 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         super()._emit_transcript(role, text, final)
 
     async def _handle_tool_result(self, completed_tool) -> None:
+        if completed_tool.id not in self._in_flight_tool_calls:
+            return
         if self.direct_request:
             token = LOCAL_REPLY.set(True)
             try:
@@ -349,6 +352,14 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         if completed_tool.tool_name == "homebrain" and self.command_ready:
             self.homebrain_resolved = True
         await super()._handle_tool_result(completed_tool)
+
+    async def _wait_for_response_done_before_tool_result(self) -> bool:
+        connection = self.connection
+        return (
+            await super()._wait_for_response_done_before_tool_result()
+            and self.connection is connection
+            and self.command_ready
+        )
 
     async def _control_at_homebrain(self, command: dict[str, str], wake_word: str) -> None:
         result = await HomeBrain.request(self.deps, **command)

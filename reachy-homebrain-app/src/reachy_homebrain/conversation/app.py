@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import time
 from functools import partial
 from pathlib import Path
@@ -39,6 +40,8 @@ SPEECH_FRAME_BYTES = PCM_BYTES_PER_SECOND // 50
 MIN_COMMAND_VOICE_FRAMES = 8
 COMMAND_PAUSE_FRAMES = 32
 REPLY_TIMEOUT_SECONDS = 135
+ANTENNA_INTERVAL = 0.05
+ANTENNA_STEP = math.radians(3.0)
 
 
 def ready_chime() -> np.ndarray:
@@ -95,6 +98,7 @@ class WakeConversationClient(HomeBrainClient):
         tasks = [
             asyncio.create_task(self._transcription_loop()),
             asyncio.create_task(self.stream.play_loop()),
+            asyncio.create_task(self._animate_antennas()),
             asyncio.create_task(super()._audio_loop(stop_event)),
         ]
         try:
@@ -112,6 +116,41 @@ class WakeConversationClient(HomeBrainClient):
                 await asyncio.gather(self.transcription_restart, return_exceptions=True)
             await self.handler.shutdown()
             self.robot.media.stop_playing()
+
+    async def _animate_antennas(self) -> None:
+        gesture = None
+        was_active = False
+        while True:
+            await asyncio.sleep(ANTENNA_INTERVAL)
+            active = self.handler.reply_wake_word is not None
+            if active and not was_active and gesture is None:
+                gesture = await asyncio.to_thread(self.controller.begin_conversation_antennas)
+                if gesture is not None:
+                    token, rest = gesture
+                    position = rest
+            was_active = active
+            if gesture is None:
+                continue
+
+            now = time.monotonic()
+            # The SDK expects right, left, in radians. Its speech wobble still owns the head.
+            if not active:
+                target = rest
+            elif now < self.handler.playback_until:
+                sway = 9.0 * math.sin(5.0 * now)
+                target = rest + np.deg2rad([-12 + sway, 12 + 0.7 * sway])
+            elif self.handler.command_ready:
+                target = rest + np.deg2rad([3, 17])
+            else:
+                target = rest + np.deg2rad([20, -20])
+            change = np.clip(target, -math.pi / 2, math.pi / 2) - position
+            if np.max(np.abs(change)) < math.radians(0.25):
+                if not active:
+                    gesture = None
+                continue
+            position = position + np.clip(change, -ANTENNA_STEP, ANTENNA_STEP)
+            if not await asyncio.to_thread(self.controller.set_conversation_antennas, token, position):
+                gesture = None
 
     async def _transcription_loop(self) -> None:
         while True:
@@ -326,12 +365,15 @@ class WakeConversationClient(HomeBrainClient):
                     LOGGER.info("Accepted a spoken interruption for %s", phrase)
                     await self._start_turn(phrase, interruption.audio + following, acknowledged=False)
                 return True
-        audio = self.verifier.interruption_candidate(pcm, self.command_threshold)
-        if audio:
+            pcm = following
+        candidate = self.verifier.interruption_candidate(pcm, self.command_threshold)
+        if candidate is not None:
             self.handler.playback_gain = 0.25
             replies = tuple(self.handler.playback_texts)
             self.interruption = asyncio.create_task(
-                asyncio.to_thread(self.verifier.confirm_interruption, audio, replies)
+                asyncio.to_thread(
+                    self.verifier.confirm_interruption, candidate.audio, replies, candidate.complete
+                )
             )
         return False
 

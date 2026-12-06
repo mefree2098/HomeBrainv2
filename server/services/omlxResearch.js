@@ -8,6 +8,7 @@ const cache = new Map();
 const SEARCH = 'web_search';
 const FETCH = 'fetch_url';
 const searchPrompt = /\b(?:search|browse|look (?:it |this )?up|latest|newest|most recent|today|yesterday|currently|current|this (?:week|month|year)|as of|recent(?:ly)?|verify|release date|price|weather|news)\b/i;
+const explicitSearch = /\b(?:search (?:for|(?:the )?(?:web|internet))|look up|browse (?:the )?(?:web|internet)|(?:latest|newest|most recent) (?:\w+ ){0,3}(?:news|headlines|announcements))\b/i;
 const sourcePrompt = /\b(?:verify|retrieve|open|read|fetch|review)\b.{0,70}\b(?:sources?|publications?|articles?|pages?|dates?|announcements?)\b/i;
 const simpleGreeting = /^(?:hi|hello|hey|good (?:morning|evening)|thanks|thank you)[!?. ]*$/i;
 const personal = /(?:\b(?:password|passcode|secret\s+key|private\s+key|access\s+token|api\s+key|\bpin)\s*(?:is\s+|[:=]\s*)\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[a-f0-9]{1,4}::[a-f0-9:]+\b|\b(?:\+?\d[ .-]?)?(?:\(?\d{3}\)?[ .-]?)\d{3}[ .-]?\d{4}\b|\b(?:\d[ -]?){12,19}\b|\b(?:sk|ghp|github_pat|hf)[_-][a-z0-9_-]{12,}\b)/i;
@@ -112,6 +113,7 @@ class ResearchTurn {
     this.activity = [];
     this.executed = new Set();
     this.callCount = 0;
+    this.searchStarted = false;
     this.searchSucceeded = false;
     this.retrieved = 0;
     this.privateContextRead = false;
@@ -140,7 +142,7 @@ class ResearchTurn {
       || (this.options.voice && this.options.history?.length)
       || (this.options.hasAttachments && !this.options.attachmentSearchAllowed);
     if (restricted) {
-      const asked = new Set(this.question.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+      const asked = new Set(this.question.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
       if ((query.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).some(word => !asked.has(word))) {
         throw problem(403, 'Use the public terms from the request for web searches in this conversation.');
       }
@@ -148,6 +150,7 @@ class ResearchTurn {
     const key = this.provider.key + '\0' + query.toLowerCase();
     const cached = cache.get(key);
     const useCache = this.limits.cacheSeconds > 0 && cached?.expires > Date.now();
+    this.searchStarted = true;
     this.publish({ tool: SEARCH, state: 'started' });
     const data = useCache ? cached.value : await this.provider.call('search', {
       data: { query }, signal: this.signal, timeout: this.limits.webTimeoutMs
@@ -290,6 +293,20 @@ class ResearchTurn {
     await this.replyToCalls(messages, { tool_calls: [{ function: { name, arguments: JSON.stringify(args) } }] }, catalog);
   }
 
+  async searchQuestion(messages, catalog) {
+    // Only the current utterance may be used for this fallback. Validate it
+    // before removing instructions so a sensitive turn cannot trigger it.
+    let question;
+    try {
+      question = publicQuery(this.question, this.provider.pin);
+    } catch {
+      return;
+    }
+    const query = question.replace(/^.*?\b(?:search (?:the (?:internet|web) )?for|look up)\s+/i, '')
+      .split(/[.!?]\s/)[0];
+    await this.appTool(messages, catalog, SEARCH, { query });
+  }
+
   async followPrimarySources(messages, catalog) {
     const policy = this.primary;
     if (!policy || !this.searchSucceeded) return;
@@ -335,6 +352,11 @@ async function researchAnswer(provider, capabilities, settings, options) {
   const started = Date.now();
   let completion;
   let usage = 0;
+  let triedQuestion = false;
+  const searchQuestion = async () => {
+    triedQuestion = true;
+    await research.searchQuestion(messages, catalog);
+  };
   const generation = async (withTools, toolChoice) => {
     options.onEvent?.('reset');
     const result = await provider.chat(messages, settings, capabilities, {
@@ -345,24 +367,22 @@ async function researchAnswer(provider, capabilities, settings, options) {
     usage += Number(result.usage?.total_tokens) || 0;
     return result;
   };
+  if (web && required && options.voice && (explicitSearch.test(options.question) || primary)) {
+    await searchQuestion();
+    await research.followPrimarySources(messages, catalog);
+  }
   let exhausted = true;
   for (let round = 0; round < research.limits.maxRounds && research.callCount < research.limits.maxCalls; round += 1) {
-    const choice = round === 0 && required && web
+    if (primary && verifiedSources([...research.sources.values()], primary).length >= primary.count) break;
+    const choice = round === 0 && required && web && !research.searchStarted
       ? { type: 'function', function: { name: SEARCH } } : undefined;
     completion = await generation(true, choice);
-    if (completion.message.tool_calls?.length) {
-      await research.replyToCalls(messages, completion.message, catalog);
-      if (primary && research.searchSucceeded) {
-        await research.followPrimarySources(messages, catalog);
-        if (verifiedSources([...research.sources.values()], primary).length >= primary.count) break;
-      }
-      continue;
-    }
-    if (web && required && !research.searchSucceeded && ![...research.executed].some(key => key.startsWith(SEARCH + '\0'))) {
-      const query = options.question.replace(/^.*?\b(?:search (?:the (?:internet|web) )?for|look up)\s+/i, '').split(/[.!?]\s/)[0];
-      await research.appTool(messages, catalog, SEARCH, { query });
+    const calledTools = Boolean(completion.message.tool_calls?.length);
+    if (calledTools) await research.replyToCalls(messages, completion.message, catalog);
+    const needsQuestion = web && required && !research.searchStarted && !triedQuestion;
+    if (needsQuestion) await searchQuestion();
+    if (calledTools || needsQuestion) {
       await research.followPrimarySources(messages, catalog);
-      if (primary && verifiedSources([...research.sources.values()], primary).length >= primary.count) break;
       continue;
     }
     const needsPages = web && !primary && sourcePrompt.test(options.question);

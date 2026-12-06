@@ -163,6 +163,7 @@ class RobotController:
         self._privacy_lock = threading.RLock()
         self._cancel_lock = threading.Lock()
         self._cancel_epoch = 0
+        self._motion_revision = 0
         self.motor_mode = "unknown"
         self.sleeping = False
         self.face_tracking = False
@@ -448,6 +449,7 @@ class RobotController:
         }
         is_motion = command.action in self.MOTION_ACTIONS
         if is_motion:
+            self._motion_revision += 1
             self.active_motion = command.action
             if motion_token is None and self.motion is not None:
                 admit = getattr(self.motion, "admit", None)
@@ -542,6 +544,49 @@ class RobotController:
     def _current_motion_token(self) -> int | None:
         value = getattr(self._motion_context, "token", None)
         return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _reported_motor_mode(self) -> str | None:
+        try:
+            status = self.robot.client.get_status(wait=False)
+            mode = status.backend_status.motor_control_mode
+            value = getattr(mode, "value", mode)
+            return value if isinstance(value, str) and value in self.MOTOR_MODES else None
+        except (AttributeError, AssertionError, OSError, RuntimeError):
+            return None
+
+    def _conversation_motion_enabled(self) -> bool:
+        return self.idle_motion_enabled and not self.sleeping and self._reported_motor_mode() == "enabled"
+
+    def begin_conversation_antennas(self) -> tuple[tuple[int, int], np.ndarray] | None:
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            with self._cancel_lock:
+                if not self._conversation_motion_enabled():
+                    return None
+                pose = np.asarray(self.robot.get_present_antenna_joint_positions(), dtype=np.float64)
+                if pose.shape != (2,) or not np.isfinite(pose).all():
+                    return None
+                return (self._cancel_epoch, self._motion_revision), np.clip(pose, -math.pi / 2, math.pi / 2)
+        except (AttributeError, AssertionError, OSError, RuntimeError, TypeError, ValueError):
+            return None
+        finally:
+            self._lock.release()
+
+    def set_conversation_antennas(self, token: tuple[int, int], angles: np.ndarray) -> bool:
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            with self._cancel_lock:
+                current_token = (self._cancel_epoch, self._motion_revision)
+                if token != current_token or not self._conversation_motion_enabled():
+                    return False
+                self.robot.set_target_antenna_joint_positions(angles.tolist())
+                return True
+        except (AttributeError, OSError, RuntimeError):
+            return False
+        finally:
+            self._lock.release()
 
     def _stop(self, _parameters: Mapping[str, Any]) -> dict[str, Any]:
         motion_result: dict[str, Any] = {"cancelled": False, "uuid": None}
@@ -861,12 +906,13 @@ class RobotController:
 
     def state(self) -> dict[str, Any]:
         self.face_tracking = self.tracking.active
+        motor_mode = self._reported_motor_mode() or self.motor_mode
         state: dict[str, Any] = {
-            "mode": self.motor_mode,
+            "mode": motor_mode,
             "awake": not self.sleeping,
             "activeMotion": self.active_motion,
             "activeApp": "reachy-homebrain-app",
-            "motorMode": self.motor_mode,
+            "motorMode": motor_mode,
             "sleeping": self.sleeping,
             "faceTracking": self.face_tracking,
             "cameraEnabled": self.camera_enabled,
