@@ -86,24 +86,33 @@ def test_asymmetric_antenna_preset_uses_sdk_right_left_order(
     assert np.rad2deg(kwargs["antennas"]).tolist() == pytest.approx([5.0, 40.0])
 
 
-def test_conversation_antennas_yield_to_manual_motion_and_motor_disable(controller, robot):
+def test_conversation_motion_yields_to_manual_motion_tracking_and_motor_disable(controller, robot):
     backend = SimpleNamespace(motor_control_mode="enabled")
     robot.client.get_status = lambda *, wait: SimpleNamespace(backend_status=backend)
     robot.set_target_antenna_joint_positions = lambda angles: robot._record("conversation_antennas", angles)
+    robot.set_target = lambda **target: robot._record("conversation_pose", target)
     controller.idle_motion_enabled = True
-    token, rest = controller.begin_conversation_antennas()
+    token, rest, head = controller.begin_conversation_motion()
     assert controller.state()["motorMode"] == "enabled"
-    assert controller.set_conversation_antennas(token, rest + np.array([0.2, -0.2]))
+    angles = rest + np.array([0.2, -0.2])
+    assert controller.set_conversation_motion(token, angles, head)
+    kind, target = robot.calls[-1]
+    assert kind == "conversation_pose"
+    assert np.array_equal(target["head"], head)
+    assert target["antennas"] == pytest.approx([0.3, -0.3])
+
+    controller.tracking.request("explicit", 1.0)
+    assert controller.set_conversation_motion(token, angles, head)
     assert robot.calls[-1][0] == "conversation_antennas"
-    assert robot.calls[-1][1] == pytest.approx([0.3, -0.3])
+    assert controller.begin_conversation_motion()[2] is None
 
     assert controller.execute_message(command("manual-antennas", "set_antennas"))["success"]
-    assert not controller.set_conversation_antennas(token, rest)
-    token, rest = controller.begin_conversation_antennas()
+    assert not controller.set_conversation_motion(token, rest, head)
+    token, rest, head = controller.begin_conversation_motion()
     controller.admit_arrival(stop=True)
-    assert not controller.set_conversation_antennas(token, rest)
+    assert not controller.set_conversation_motion(token, rest, head)
     backend.motor_control_mode = "disabled"
-    assert controller.begin_conversation_antennas() is None
+    assert controller.begin_conversation_motion() is None
 
 
 def test_body_yaw_is_clamped_to_homebrain_contract(controller: RobotController, robot: FakeRobot) -> None:

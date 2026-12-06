@@ -10,6 +10,7 @@ from threading import Event
 
 import numpy as np
 from dotenv import load_dotenv
+from reachy_mini.utils import create_head_pose
 from reachy_mini_conversation_app import app_lifecycle
 from reachy_mini_conversation_app.config import (
     USER_PERSONALITIES_DIRNAME,
@@ -49,8 +50,10 @@ MIN_COMMAND_VOICE_FRAMES = 8
 COMMAND_PAUSE_FRAMES = 32
 STOCK_REPLY_START_TIMEOUT_SECONDS = 12
 REPLY_TIMEOUT_SECONDS = 135
-ANTENNA_INTERVAL = 0.05
+MOTION_INTERVAL = 0.05
 ANTENNA_STEP = math.radians(3.0)
+HEAD_STEP_DEG = 0.4
+THINKING_CYCLE_SECONDS = 2.4
 
 
 def ready_chime() -> np.ndarray:
@@ -110,7 +113,7 @@ class WakeConversationClient(HomeBrainClient):
         tasks = [
             asyncio.create_task(self._transcription_loop()),
             asyncio.create_task(self.stream.play_loop()),
-            asyncio.create_task(self._animate_antennas()),
+            asyncio.create_task(self._animate_conversation()),
             asyncio.create_task(super()._audio_loop(stop_event)),
         ]
         try:
@@ -129,39 +132,59 @@ class WakeConversationClient(HomeBrainClient):
             await self.handler.shutdown()
             self.robot.media.stop_playing()
 
-    async def _animate_antennas(self) -> None:
+    async def _animate_conversation(self) -> None:
         gesture = None
         was_active = False
         while True:
-            await asyncio.sleep(ANTENNA_INTERVAL)
+            await asyncio.sleep(MOTION_INTERVAL)
             active = self.handler.reply_wake_word is not None
             if active and not was_active and gesture is None:
-                gesture = await asyncio.to_thread(self.controller.begin_conversation_antennas)
+                gesture = await asyncio.to_thread(self.controller.begin_conversation_motion)
                 if gesture is not None:
-                    token, rest = gesture
+                    token, rest, head_rest = gesture
                     position = rest
+                    head_angles = np.zeros(2)
+                    thinking_since = None
             was_active = active
             if gesture is None:
                 continue
 
             now = time.monotonic()
-            # The SDK expects right, left, in radians. Its speech wobble still owns the head.
+            speaking = now < self.handler.playback_until
+            thinking = active and self.handler.command_ready and not speaking
+            head_target = np.zeros(2)
+            # The SDK expects antenna angles in right, left order.
             if not active:
                 target = rest
-            elif now < self.handler.playback_until:
+            elif speaking:
                 sway = 9.0 * math.sin(5.0 * now)
                 target = rest + np.deg2rad([-12 + sway, 12 + 0.7 * sway])
-            elif self.handler.command_ready:
-                target = rest + np.deg2rad([3, 17])
+            elif thinking:
+                if thinking_since is None:
+                    thinking_since = now
+                phase = math.tau * (now - thinking_since) / THINKING_CYCLE_SECONDS
+                target = rest + np.deg2rad([3 + 7 * math.sin(phase), 17 + 6 * math.sin(phase - 0.8)])
+                head_target = np.array([1.2 * math.sin(phase - 0.5), 2.4 * math.sin(phase)])
             else:
                 target = rest + np.deg2rad([20, -20])
+            if not thinking:
+                thinking_since = None
+
+            head = None
+            if head_rest is not None and np.any(head_target != head_angles):
+                head_angles += np.clip(head_target - head_angles, -HEAD_STEP_DEG, HEAD_STEP_DEG)
+                # Keep the same base pose and let the SDK layer speech wobble over it during playback.
+                head = head_rest @ create_head_pose(
+                    roll=head_angles[0], pitch=head_angles[1], degrees=True
+                )
             change = np.clip(target, -math.pi / 2, math.pi / 2) - position
-            if np.max(np.abs(change)) < math.radians(0.25):
+            if np.max(np.abs(change)) >= math.radians(0.25):
+                position = position + np.clip(change, -ANTENNA_STEP, ANTENNA_STEP)
+            elif head is None:
                 if not active:
                     gesture = None
                 continue
-            position = position + np.clip(change, -ANTENNA_STEP, ANTENNA_STEP)
-            if not await asyncio.to_thread(self.controller.set_conversation_antennas, token, position):
+            if not await asyncio.to_thread(self.controller.set_conversation_motion, token, position, head):
                 gesture = None
 
     async def _transcription_loop(self) -> None:

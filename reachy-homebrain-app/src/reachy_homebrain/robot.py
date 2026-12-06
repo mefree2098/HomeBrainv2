@@ -7,6 +7,7 @@ import math
 import threading
 import time
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import replace
 from typing import Any, ClassVar
 
@@ -557,7 +558,7 @@ class RobotController:
     def _conversation_motion_enabled(self) -> bool:
         return self.idle_motion_enabled and not self.sleeping and self._reported_motor_mode() == "enabled"
 
-    def begin_conversation_antennas(self) -> tuple[tuple[int, int], np.ndarray] | None:
+    def begin_conversation_motion(self) -> tuple[tuple[int, int], np.ndarray, np.ndarray | None] | None:
         if not self._lock.acquire(blocking=False):
             return None
         try:
@@ -567,13 +568,24 @@ class RobotController:
                 pose = np.asarray(self.robot.get_present_antenna_joint_positions(), dtype=np.float64)
                 if pose.shape != (2,) or not np.isfinite(pose).all():
                     return None
-                return (self._cancel_epoch, self._motion_revision), np.clip(pose, -math.pi / 2, math.pi / 2)
+                head = None
+                if not self.tracking.active:
+                    with suppress(
+                        AttributeError, AssertionError, OSError, RuntimeError, TypeError, ValueError,
+                    ):
+                        current = np.asarray(self.robot.get_current_head_pose(), dtype=np.float64)
+                        if current.shape == (4, 4) and np.isfinite(current).all():
+                            head = current
+                token = (self._cancel_epoch, self._motion_revision)
+                return token, np.clip(pose, -math.pi / 2, math.pi / 2), head
         except (AttributeError, AssertionError, OSError, RuntimeError, TypeError, ValueError):
             return None
         finally:
             self._lock.release()
 
-    def set_conversation_antennas(self, token: tuple[int, int], angles: np.ndarray) -> bool:
+    def set_conversation_motion(
+        self, token: tuple[int, int], angles: np.ndarray, head: np.ndarray | None = None
+    ) -> bool:
         if not self._lock.acquire(blocking=False):
             return False
         try:
@@ -581,7 +593,10 @@ class RobotController:
                 current_token = (self._cancel_epoch, self._motion_revision)
                 if token != current_token or not self._conversation_motion_enabled():
                     return False
-                self.robot.set_target_antenna_joint_positions(angles.tolist())
+                if head is not None and not self.tracking.active:
+                    self.robot.set_target(head=head, antennas=angles.tolist())
+                else:
+                    self.robot.set_target_antenna_joint_positions(angles.tolist())
                 return True
         except (AttributeError, OSError, RuntimeError):
             return False
