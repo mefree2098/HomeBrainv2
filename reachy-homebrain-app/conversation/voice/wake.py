@@ -64,7 +64,9 @@ class WakeVerifier:
         alternatives = dict.fromkeys(("hey", "[unk]", *SIMILAR_PHRASES))
         for expected in candidates:
             name = " ".join(expected[1:])
-            alternatives.update(dict.fromkeys((" ".join(expected), name, f"hi {name}", f"hello {name}", f"okay {name}")))
+            alternatives.update(dict.fromkeys((
+                " ".join(expected), name, f"hi {name}", f"hello {name}", f"okay {name}",
+            )))
         recognizer = self.recognizer_factory(self.model, SAMPLE_RATE, json.dumps(list(alternatives)))
         recognizer.SetWords(True)
         completed = recognizer.AcceptWaveform(pcm)
