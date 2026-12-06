@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -83,6 +84,26 @@ def test_asymmetric_antenna_preset_uses_sdk_right_left_order(
     kwargs = [value for name, value in robot.calls if name == "goto_target"][-1]
     # API labels curious=(left 40°, right 5°); SDK array must be [right, left].
     assert np.rad2deg(kwargs["antennas"]).tolist() == pytest.approx([5.0, 40.0])
+
+
+def test_conversation_antennas_yield_to_manual_motion_and_motor_disable(controller, robot):
+    backend = SimpleNamespace(motor_control_mode="enabled")
+    robot.client.get_status = lambda *, wait: SimpleNamespace(backend_status=backend)
+    robot.set_target_antenna_joint_positions = lambda angles: robot._record("conversation_antennas", angles)
+    controller.idle_motion_enabled = True
+    token, rest = controller.begin_conversation_antennas()
+    assert controller.state()["motorMode"] == "enabled"
+    assert controller.set_conversation_antennas(token, rest + np.array([0.2, -0.2]))
+    assert robot.calls[-1][0] == "conversation_antennas"
+    assert robot.calls[-1][1] == pytest.approx([0.3, -0.3])
+
+    assert controller.execute_message(command("manual-antennas", "set_antennas"))["success"]
+    assert not controller.set_conversation_antennas(token, rest)
+    token, rest = controller.begin_conversation_antennas()
+    controller.admit_arrival(stop=True)
+    assert not controller.set_conversation_antennas(token, rest)
+    backend.motor_control_mode = "disabled"
+    assert controller.begin_conversation_antennas() is None
 
 
 def test_body_yaw_is_clamped_to_homebrain_contract(controller: RobotController, robot: FakeRobot) -> None:

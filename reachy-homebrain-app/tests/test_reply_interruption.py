@@ -1,6 +1,8 @@
+from threading import Lock
+
 import pytest
 
-from reachy_homebrain.conversation.wake import WakeVerifier
+from reachy_homebrain.conversation.wake import PCM_BYTES_PER_SECOND, WakeVerifier, spoken_stop_command
 
 
 @pytest.mark.parametrize(
@@ -10,6 +12,10 @@ from reachy_homebrain.conversation.wake import WakeVerifier
         ("today the high is cloudy", "Today the high will be cloudy and cool.", False, False),
         ("what about tomorrow", "Today the high will be cloudy and cool.", False, True),
         ("stop listening", "Today the high will be cloudy and cool.", True, True),
+        ("stop talking", "Today the high will be cloudy and cool.", True, True),
+        ("stop talking and shut up", "Today the high will be cloudy and cool.", True, True),
+        ("stop", "Today the high will be cloudy and cool.", True, True),
+        ("stop talking about the weather", "Today the high will be cloudy and cool.", False, True),
         ("shut up", 'The customer said "shut up" and walked away.', False, False),
         ("why", "Today the high will be cloudy and cool.", False, True),
     ],
@@ -29,3 +35,35 @@ def test_only_new_speech_interrupts_playback(transcript, speaker, is_stop, accep
         assert interruption.audio and len(interruption.audio) < len(pcm)
     else:
         assert interruption is None
+
+
+def test_incomplete_stop_waits_for_a_pause():
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    verifier._recognize = lambda _pcm: [
+        {"word": "stop", "conf": 0.99, "start": 0.15},
+        {"word": "talking", "conf": 0.99, "start": 0.32},
+    ]
+    pcm = bytes(24_000)
+
+    assert verifier.confirm_interruption(pcm, (), complete=False) is None
+    assert verifier.confirm_interruption(pcm, (), complete=True).stop
+    assert spoken_stop_command("Anna, please stop talking.")
+    assert not spoken_stop_command("Who said shut up?")
+
+
+def test_reused_decoder_returns_timestamps_relative_to_each_capture():
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    verifier.interruption_decoder = object()
+    verifier.interruption_lock = Lock()
+    verifier.interruption_bytes = 0
+    results = iter([
+        [{"word": "stop", "start": 0.2, "end": 0.7}],
+        [{"word": "why", "start": 1.2, "end": 1.6}],
+    ])
+    verifier._decode = lambda _recognizer, _pcm: next(results)
+    pcm = bytes(PCM_BYTES_PER_SECOND)
+
+    assert verifier._recognize(pcm)[0]["start"] == pytest.approx(0.2)
+    following = verifier._recognize(pcm)[0]
+    assert following["start"] == pytest.approx(0.2)
+    assert following["end"] == pytest.approx(0.6)

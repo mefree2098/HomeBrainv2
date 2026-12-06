@@ -161,6 +161,40 @@ test('auto does not search ordinary questions, disabled blocks search, and actua
   assert.doesNotMatch(failed.answer, /searched successfully/);
 });
 
+test('voice searches start before generation and recover from a rejected rewrite without exposing history', async () => {
+  const history = [{ role: 'user', content: 'A private household topic.' }];
+  const order = [];
+  const provider = {
+    key: 'voice-fixture', pin: '', remember() {},
+    async call(_operation, { data }) {
+      order.push(data.query);
+      return { ok: true, results: [{ title: 'Announcement', url: searchUrl }] };
+    },
+    async chat(messages) {
+      order.push('model');
+      if (messages.at(-1).role !== 'tool') {
+        return assistant('', [call('rewrite', 'web_search', { query: 'private household news' })]);
+      }
+      return assistant('An announcement was published [1].');
+    }
+  };
+  const onEvent = (event, data) => {
+    if (event === 'research' && data.tool === 'web_search') order.push(data.state);
+  };
+  const explicit = await researchAnswer(provider, catalog, appSettings(), {
+    question: 'Search the internet for Example announcements.', history, voice: true, onEvent
+  });
+  assert.deepEqual(order, ['started', 'Example announcements.', 'completed', 'model']);
+  assert.equal(explicit.research.searched, true);
+
+  order.length = 0;
+  const followUp = await researchAnswer(provider, catalog, appSettings(), {
+    question: 'What has Example announced today?', history, voice: true, onEvent
+  });
+  assert.deepEqual(order, ['model', 'failed', 'started', 'What has Example announced today?', 'completed', 'model']);
+  assert.equal(followUp.research.searched, true);
+});
+
 test('recent official research follows the publisher index and ranks only verified dated articles', async (t) => {
   const index = 'https://news.example.org/news/latest';
   const alternate = 'https://secondary.example.com/news/old';
