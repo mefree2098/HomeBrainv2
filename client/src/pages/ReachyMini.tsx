@@ -96,6 +96,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/useToast"
 import { cn } from "@/lib/utils"
+import { ReachyConversationSettingsCard } from "@/components/ReachyConversationSettingsCard"
 
 const REFRESH_INTERVAL_MS = 15_000
 
@@ -1916,6 +1917,8 @@ export default function ReachyMini() {
                   </Button>
                 </CardContent>
               </Card>
+
+              <ReachyConversationSettingsCard key={actualSelectedId} deviceId={actualSelectedId} />
 
               <Card className="border-red-500/20 bg-red-500/[0.04]">
                 <CardHeader>

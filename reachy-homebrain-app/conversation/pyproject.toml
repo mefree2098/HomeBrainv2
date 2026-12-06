@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "homebrain-reachy-conversation-tool"
+version = "0.1.0"
+description = "HomeBrain tool extension for the stock Reachy Mini Conversation app"
+requires-python = ">=3.11"
+
+[tool.setuptools]
+packages = ["reachy_mini_conversation_app.tools"]
+include-package-data = false
+
+[tool.setuptools.package-dir]
+"reachy_mini_conversation_app.tools" = "."

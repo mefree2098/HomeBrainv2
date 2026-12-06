@@ -19,13 +19,15 @@ function account(user) {
   if (!userId) throw problem(401, 'Sign in to HomeBrain first.');
   return userId;
 }
-function normalizeCommand(user, input) {
+function normalizeCommand(user, input, actions = ACTIONS) {
   const userId = account(user);
   if (user.isReadOnly) throw problem(403, 'Read-only accounts cannot run Siri commands.');
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw problem(400, 'Invalid Siri command.');
   if (input.accountId !== userId) throw problem(409, 'This shortcut belongs to a different HomeBrain account. Select its action again.');
   if (typeof input.requestId !== 'string' || !UUID.test(input.requestId)) throw problem(400, 'A UUID requestId is required.');
-  if (!Object.hasOwn(ACTIONS, input.kind) || !ACTIONS[input.kind].has(input.action)) throw problem(400, 'Unsupported Siri action.');
+  if (!Object.hasOwn(actions, input.kind) || !actions[input.kind].has(input.action)) {
+    throw problem(400, actions === ACTIONS ? 'Unsupported Siri action.' : 'Unsupported conversation action.');
+  }
   if (typeof input.targetId !== 'string' || !input.targetId.trim() || input.targetId.length > 512) throw problem(400, 'A valid targetId is required.');
   if (input.action === 'set_brightness' && (!Number.isInteger(input.brightness) || input.brightness < 0 || input.brightness > 100)) {
     throw problem(400, 'Brightness must be an integer from 0 to 100.');
@@ -42,12 +44,16 @@ function fingerprint(command) {
 
 /** Pure orchestration; production adapters supply existing device/workflow engines and MongoDB. */
 class SiriCommandService {
-  constructor({ store, devices, workflows, scenes, now = () => Date.now(), heartbeatMs = 10_000 }) {
-    Object.assign(this, { store, devices, workflows, scenes, now, heartbeatMs });
+  constructor({ store, devices, workflows, scenes, loadTargets, executeCommand,
+    actions = ACTIONS, now = () => Date.now(), heartbeatMs = 10_000 }) {
+    Object.assign(this, { store, devices, workflows, scenes, loadTargets, executeCommand, actions, now, heartbeatMs });
   }
 
   async catalog(user) {
     const accountId = account(user);
+    if (this.loadTargets) {
+      return { success: true, accountId, canExecute: !user.isReadOnly, targets: await this.loadTargets() };
+    }
     const [lights, workflows, scenes] = await Promise.all([
       this.devices.list(), this.workflows.list(), this.scenes.list()
     ]);
@@ -92,7 +98,7 @@ class SiriCommandService {
   }
 
   async start(user, input) {
-    const command = normalizeCommand(user, input);
+    const command = normalizeCommand(user, input, this.actions);
     const hash = fingerprint(command);
     const existing = await this.store.get(command.accountId, command.requestId);
     if (existing) {
@@ -132,7 +138,9 @@ class SiriCommandService {
     }, this.heartbeatMs);
     heartbeat.unref?.();
     try {
-      const result = await this.execute(command, target);
+      const result = this.executeCommand
+        ? await this.executeCommand(command, target)
+        : await this.execute(command, target);
       await update({ ...result, heartbeatAt: new Date(this.now()) });
     } catch (_error) {
       await update({ state: 'failed', message: `HomeBrain could not complete ${target.name}. Check device connectivity or workflow history.`, heartbeatAt: new Date(this.now()) });

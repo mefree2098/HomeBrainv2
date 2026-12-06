@@ -1,0 +1,164 @@
+import { useEffect, useState } from "react"
+import { Loader2, Search, Sparkles } from "lucide-react"
+import {
+  discoverReachyConversationModels,
+  getReachyConversationSettings,
+  saveReachyConversationSettings,
+  type ReachyConversationSettings
+} from "@/api/reachyMini"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
+
+export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string }) {
+  const [draft, setDraft] = useState<ReachyConversationSettings | null>(null)
+  const [savedAddress, setSavedAddress] = useState("")
+  const [pin, setPin] = useState<string>()
+  const [models, setModels] = useState<string[]>([])
+  const [busy, setBusy] = useState<"discover" | "save" | null>(null)
+  const [status, setStatus] = useState("")
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void getReachyConversationSettings(deviceId, controller.signal).then(settings => {
+      setDraft(settings)
+      setSavedAddress(settings.address)
+      setModels(settings.model ? [settings.model] : [])
+    }).catch((failure: Error) => {
+      if (!controller.signal.aborted) setError(failure.message)
+    })
+    return () => controller.abort()
+  }, [deviceId])
+
+  if (!draft) {
+    return (
+      <Card>
+        <CardHeader><CardTitle>Reachy Conversation</CardTitle></CardHeader>
+        <CardContent><p role={error ? "alert" : "status"}>{error || "Loading conversation settings…"}</p></CardContent>
+      </Card>
+    )
+  }
+
+  async function discover() {
+    if (!draft) return
+    setBusy("discover")
+    setError("")
+    setStatus("")
+    try {
+      const result = await discoverReachyConversationModels(deviceId, { address: draft.address, pin })
+      setDraft({
+        ...draft,
+        address: result.address,
+        provider: result.provider,
+        model: result.models.includes(draft.model) ? draft.model : ""
+      })
+      setModels(result.models)
+      setStatus(result.models.length ? `Found ${result.models.length} ${result.models.length === 1 ? "model" : "models"}` : "The server has no models available.")
+    } catch (failure) {
+      setError((failure as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function save() {
+    if (!draft) return
+    setBusy("save")
+    setError("")
+    setStatus("")
+    try {
+      const saved = await saveReachyConversationSettings(deviceId, {
+        enabled: draft.enabled,
+        address: draft.address,
+        model: draft.model,
+        systemPrompt: draft.systemPrompt,
+        pin
+      })
+      setDraft(saved)
+      setSavedAddress(saved.address)
+      setPin(undefined)
+      if (!saved.model) setModels([])
+      setStatus("Conversation settings saved.")
+    } catch (failure) {
+      setError((failure as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const savedPinHere = draft.pinSaved && draft.address === savedAddress
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Sparkles className="h-5 w-5 text-primary" /> Reachy Conversation
+        </CardTitle>
+        <CardDescription>Connect the stock Conversation app to HomeBrain and choose a local model for general questions.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex items-center justify-between gap-4">
+          <Label htmlFor="reachy-conversation-enabled">Enable HomeBrain tools</Label>
+          <Switch id="reachy-conversation-enabled" checked={draft.enabled} disabled={!!busy}
+            onCheckedChange={enabled => setDraft({ ...draft, enabled })} />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="reachy-model-address">Model server IP address</Label>
+          <Input id="reachy-model-address" value={draft.address} disabled={!!busy}
+            placeholder="192.168.1.50:11434" autoComplete="off"
+            onChange={event => {
+              setDraft({ ...draft, address: event.target.value, model: "", provider: "" })
+              setModels([])
+              setStatus("")
+            }} />
+          <p className="text-xs text-muted-foreground">Include the port for your Ollama or OpenAI-compatible server if it uses a port other than 11434.</p>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="reachy-model-pin">PIN or API key (optional)</Label>
+          <div className="flex flex-wrap gap-2">
+            <Input id="reachy-model-pin" type="password" className="flex-1" autoComplete="new-password"
+              value={pin || ""} disabled={!!busy}
+              placeholder={savedPinHere && pin === undefined ? "Saved PIN" : ""}
+              onChange={event => setPin(event.target.value || undefined)} />
+            {savedPinHere && pin === undefined && (
+              <Button type="button" variant="outline" disabled={!!busy} onClick={() => setPin("")}>Clear PIN</Button>
+            )}
+          </div>
+          {savedPinHere && pin === "" && <p className="text-xs text-muted-foreground">The saved PIN will be cleared when you save.</p>}
+        </div>
+        <div className="space-y-2">
+          <Button type="button" variant="outline" className="gap-2" disabled={!!busy || !draft.address.trim()} onClick={discover}>
+            {busy === "discover" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+            Discover models
+          </Button>
+          <Label htmlFor="reachy-model-choice" className="block">Model for general questions</Label>
+          <Select value={draft.model || undefined} disabled={!!busy || !models.length} onValueChange={model => setDraft({ ...draft, model })}>
+            <SelectTrigger id="reachy-model-choice"><SelectValue placeholder="Choose a model" /></SelectTrigger>
+            <SelectContent>
+              {models.map(model => <SelectItem key={model} value={model}>{model}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="reachy-system-prompt">Personality prompt</Label>
+          <Textarea id="reachy-system-prompt" rows={5} maxLength={4000}
+            placeholder="Describe how the model should speak and answer."
+            disabled={!!busy} value={draft.systemPrompt}
+            onChange={event => setDraft({ ...draft, systemPrompt: event.target.value })} />
+        </div>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {status && <p role="status" className="text-sm text-muted-foreground">{status}</p>}
+        <Button type="button" className="gap-2" disabled={!!busy || (!!draft.address.trim() && !draft.model)}
+          onClick={save}>
+          {busy === "save" && <Loader2 className="h-4 w-4 animate-spin" />}
+          Save conversation settings
+        </Button>
+      </CardContent>
+    </Card>
+  )
+}
