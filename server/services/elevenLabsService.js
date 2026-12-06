@@ -4,6 +4,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const { on, once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const WebSocket = require('ws');
 
 const Settings = require('../models/Settings');
@@ -23,6 +24,16 @@ const DEFAULT_CACHE_ROOT = path.join(__dirname, '..', 'data', 'elevenlabs-cache'
 const DEFAULT_TTS_TIMEOUT_MS = 30000;
 const DEFAULT_TAGGER_TIMEOUT_MS = 45000;
 const DEFAULT_MAX_RETRIES = 3;
+const REALTIME_RETRY_DELAY_MS = 450;
+const REALTIME_FIRST_AUDIO_TIMEOUT_MS = 7500;
+const TRANSIENT_DIALOGUE_ERRORS = new Set([
+  429, 500, 502, 503, 504, 'concurrency_limit_exceeded', 'too_many_concurrent_requests',
+  'rate_limit_exceeded', 'system_busy', 'service_unavailable', 'internal_server_error'
+]);
+
+function realtimeSpeechError(code, retryable) {
+  return Object.assign(new Error('ElevenLabs could not stream the reply.'), { status: 502, code, retryable });
+}
 
 const TAGGER_DEVELOPER_INSTRUCTIONS = `You are an ElevenLabs v3 dialogue tagger.
 
@@ -187,32 +198,85 @@ class ElevenLabsService {
     url.search = new URLSearchParams({ model_id: 'eleven_v4_turbo', output_format: 'pcm_16000' });
     const deadline = AbortSignal.timeout(35_000);
     const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    abort.throwIfAborted();
+    let started = false;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        for await (const frame of this._streamRealtimeSpeechOnce(url, apiKey, text, voiceId, abort)) {
+          started = true;
+          yield frame;
+        }
+        return;
+      } catch (error) {
+        if (signal?.aborted) return;
+        if (started || attempt === 1 || !error.retryable || abort.aborted) {
+          console.warn('ElevenLabs realtime reply failed', { cause: error.code, audioStarted: started });
+          throw error;
+        }
+        console.warn('Retrying ElevenLabs realtime reply before playback', { cause: error.code });
+        try {
+          await delay(REALTIME_RETRY_DELAY_MS, undefined, { signal: abort });
+        } catch {
+          if (signal?.aborted) return;
+          throw error;
+        }
+      }
+    }
+  }
+
+  async *_streamRealtimeSpeechOnce(url, apiKey, text, voiceId, signal) {
+    signal.throwIfAborted();
     const socket = new WebSocket(url, {
       headers: { 'xi-api-key': apiKey },
       handshakeTimeout: 8_000,
       maxPayload: 512 * 1024,
       perMessageDeflate: false
     });
-    const frames = on(socket, 'message', { signal: abort, close: ['close'], highWaterMark: 16, lowWaterMark: 4 });
+    const firstAudio = new AbortController();
+    const waiting = setTimeout(() => firstAudio.abort(), REALTIME_FIRST_AUDIO_TIMEOUT_MS);
+    let started = false;
+    let closeCode;
+    socket.once('close', code => { closeCode = code; });
+    const attempt = AbortSignal.any([signal, firstAudio.signal]);
+    const frames = on(socket, 'message', { signal: attempt, close: ['close'], highWaterMark: 16, lowWaterMark: 4 });
     try {
-      await once(socket, 'open', { signal: abort });
+      await once(socket, 'open', { signal: attempt });
       socket.send(JSON.stringify({ voices: [voiceId] }));
       socket.send(JSON.stringify({ inputs: [{ voice_id: voiceId, text, new_turn: true }] }));
-      socket.send(JSON.stringify({ close_socket: true }));
+      // Start even short replies while the socket stays open. Close after audio begins.
+      socket.send(JSON.stringify({ flush: true }));
       for await (const [raw] of frames) {
         const message = JSON.parse(raw.toString());
-        if (message.error) throw new Error('Speech service error');
-        if (typeof message.audio === 'string' && message.audio.length) {
-          yield Buffer.from(message.audio, 'base64');
+        if (message.error) {
+          const upstream = message.code ?? message.status ?? message.error?.code ?? message.error;
+          const transient = TRANSIENT_DIALOGUE_ERRORS.has(upstream);
+          throw realtimeSpeechError(transient ? 'provider_busy' : 'provider_rejected', transient);
         }
-        if (message.is_final === true) return;
+        const pcm = typeof message.audio === 'string' ? Buffer.from(message.audio, 'base64') : null;
+        if (pcm?.length) {
+          if (!started) {
+            started = true;
+            clearTimeout(waiting);
+            if (socket.readyState === WebSocket.OPEN && message.is_final !== true) {
+              socket.send(JSON.stringify({ close_socket: true }));
+            }
+          }
+          yield pcm;
+        }
+        if (message.is_final === true || (started && message.is_final_audio_for_turn === true)) {
+          if (started) return;
+          throw realtimeSpeechError('empty_audio', true);
+        }
       }
-      throw new Error('Speech stream closed before completing');
-    } catch {
-      if (signal?.aborted) return;
-      throw Object.assign(new Error('ElevenLabs could not stream the reply.'), { status: 502 });
+      const transient = [1000, 1001, 1006, 1011, 1012, 1013].includes(closeCode);
+      throw realtimeSpeechError('socket_closed', transient);
+    } catch (error) {
+      if (error.status === 502) throw error;
+      const httpStatus = Number(/^Unexpected server response: (\d{3})$/.exec(error.message)?.[1]);
+      if (httpStatus) throw realtimeSpeechError('handshake_rejected', TRANSIENT_DIALOGUE_ERRORS.has(httpStatus));
+      if (firstAudio.signal.aborted) throw realtimeSpeechError('first_audio_timeout', true);
+      throw realtimeSpeechError('transport_error', !(error instanceof SyntaxError));
     } finally {
+      clearTimeout(waiting);
       socket.terminate();
       await frames.return();
     }

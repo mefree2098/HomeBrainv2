@@ -24,6 +24,8 @@ test('real-time replies send only reply text and stream PCM through Eleven v4 Tu
   let target;
   let key;
   let peer;
+  let confirmCloseFrame;
+  const closeFrame = new Promise(resolve => { confirmCloseFrame = resolve; });
   server.on('connection', (socket, request) => {
     peer = socket;
     target = new URL(request.url, 'http://127.0.0.1');
@@ -31,7 +33,8 @@ test('real-time replies send only reply text and stream PCM through Eleven v4 Tu
     socket.on('message', (raw) => {
       const message = JSON.parse(raw);
       messages.push(message);
-      if (message.close_socket) socket.send(JSON.stringify({ audio: 'AQACAA==' }));
+      if (message.flush) socket.send(JSON.stringify({ audio: 'AQACAA==' }));
+      if (message.close_socket) confirmCloseFrame();
     });
   });
   const service = require('../services/elevenLabsService');
@@ -49,15 +52,69 @@ test('real-time replies send only reply text and stream PCM through Eleven v4 Tu
   assert.equal(target.searchParams.get('model_id'), 'eleven_v4_turbo');
   assert.equal(target.searchParams.get('output_format'), 'pcm_16000');
   assert.equal(key, 'synthetic-key');
+  await closeFrame;
   assert.deepEqual(messages, [
     { voices: ['voice-anna'] },
     { inputs: [{ voice_id: 'voice-anna', text: 'That equals four.', new_turn: true }] },
+    { flush: true },
     { close_socket: true }
   ]);
   const closed = once(peer, 'close');
   cancel.abort();
   assert.equal((await audio.next()).done, true);
   await closed;
+});
+
+test('real-time speech retries once before audio on a transient failure', async (t) => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const service = require('../services/elevenLabsService');
+  const baseUrl = service.baseUrl;
+  service.baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+  t.mock.method(service, '_getApiKey', async () => 'synthetic-key');
+  t.after(async () => {
+    service.baseUrl = baseUrl;
+    for (const client of server.clients) client.terminate();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  let calls = 0;
+  let firstFailure = 'busy';
+  server.on('connection', socket => {
+    calls += 1;
+    socket.on('message', raw => {
+      const message = JSON.parse(raw);
+      if (message.flush) {
+        if (firstFailure === 'busy') {
+          firstFailure = null;
+          socket.send(JSON.stringify({ error: 'Please try later', code: 'system_busy' }));
+        } else if (firstFailure === 'quota') {
+          socket.send(JSON.stringify({ error: 'No credits', code: 'quota_exceeded' }));
+        } else {
+          socket.send(JSON.stringify({ audio: 'AQACAA==' }));
+        }
+      }
+      if (message.close_socket) {
+        if (firstFailure === 'disconnect') socket.close(1011);
+        else socket.send(JSON.stringify({ is_final: true }));
+      }
+    });
+  });
+
+  const audio = [];
+  for await (const frame of service.streamRealtimeSpeech('Ready.', 'voice-henry')) audio.push(frame);
+  assert.deepEqual(Buffer.concat(audio), Buffer.from([1, 0, 2, 0]));
+  assert.equal(calls, 2);
+
+  firstFailure = 'quota';
+  await assert.rejects(service.streamRealtimeSpeech('Ready.', 'voice-henry').next(), { code: 'provider_rejected' });
+  assert.equal(calls, 3);
+
+  firstFailure = 'disconnect';
+  const interrupted = service.streamRealtimeSpeech('Ready.', 'voice-henry');
+  assert.deepEqual((await interrupted.next()).value, Buffer.from([1, 0, 2, 0]));
+  await assert.rejects(interrupted.next(), { code: 'socket_closed' });
+  assert.equal(calls, 4);
 });
 
 test('textToSpeechDetailed uses Eleven v3 tagged text and reuses cached audio', async (t) => {
