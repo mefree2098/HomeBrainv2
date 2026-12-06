@@ -1,6 +1,7 @@
 const Ajv = require('ajv');
 const { fetchPublic, pageText, publicUrl } = require('./publicResearchPages');
 const { problem, text } = require('./localModelHttp');
+const { publisherFor, primaryRequest, publisherIndex, verifiedSources, summarizePrimary } = require('./omlxPrimarySources');
 
 const validators = new Ajv({ strict: false, validateFormats: false, ownProperties: true });
 const cache = new Map();
@@ -113,6 +114,7 @@ class ResearchTurn {
     this.retrieved = 0;
     this.privateContextRead = false;
     this.question = options.question;
+    this.primary = options.primary;
     this.allowedUrls = new Set((this.question.match(/https?:\/\/[^\s<>()]+/g) || []).map(cleanUrl).filter(Boolean));
   }
 
@@ -177,6 +179,7 @@ class ResearchTurn {
   async fetch(input) {
     const url = cleanUrl(input.url);
     if (!url || !this.allowedUrls.has(url)) throw problem(403, 'Search for this page first or use a link supplied by the user.');
+    if (this.primary && !this.primary.matches(url)) throw problem(403, 'This request calls for a page from the named publisher.');
     const current = this.sources.get(url);
     if (current?.retrieved) return { ok: true, source: current, content: current.content };
     this.publish({ tool: FETCH, state: 'started', url });
@@ -185,10 +188,18 @@ class ResearchTurn {
     const finalUrl = cleanUrl(page.url);
     const source = this.addSource(url, {
       title: page.title, publishedAt: page.publishedAt, retrieved: true, finalUrl,
-      truncated: page.truncated, content: page.content
+      verifiedDate: Boolean(page.publishedAt), truncated: page.truncated, content: page.content
     });
     if (!source) throw problem(409, 'This turn has reached its source limit.');
     this.retrieved += 1;
+    if (this.primary?.matches(finalUrl) && publisherIndex(finalUrl)) {
+      const publisher = publisherFor(finalUrl);
+      for (const link of page.links || []) {
+        const linkedUrl = cleanUrl(link.url);
+        if (!linkedUrl || publisherFor(linkedUrl) !== publisher || publisherIndex(linkedUrl)) continue;
+        this.addSource(linkedUrl, { title: link.title, fromPublisherIndex: true });
+      }
+    }
     this.publish({ tool: FETCH, state: 'completed', url: finalUrl, sourceId: source.id });
     return { ok: true, source: { ...source, content: undefined }, content: page.content };
   }
@@ -276,6 +287,28 @@ class ResearchTurn {
   async appTool(messages, catalog, name, args) {
     await this.replyToCalls(messages, { tool_calls: [{ function: { name, arguments: JSON.stringify(args) } }] }, catalog);
   }
+
+  async followPrimarySources(messages, catalog) {
+    const policy = this.primary;
+    if (!policy || !this.searchSucceeded) return;
+    for (let pass = 0; pass < Math.min(4, this.limits.maxRounds); pass += 1) {
+      const known = [...this.sources.values()];
+      const verified = verifiedSources(known, policy);
+      const available = known.filter(source => !source.retrieved && policy.matches(source.url)
+        && !this.executed.has(FETCH + '\0' + JSON.stringify({ url: source.url })));
+      const index = policy.latest && available.find(source => publisherIndex(source.url));
+      const linked = available.filter(source => source.fromPublisherIndex);
+      const verifiedLinked = verifiedSources(known.filter(source => source.fromPublisherIndex), policy).length;
+      const batch = index ? [index]
+        : policy.latest && linked.length && verifiedLinked < policy.count ? linked.slice(0, policy.count - verifiedLinked)
+          : available.slice(0, policy.count - verified.length);
+      const remaining = batch.slice(0, this.limits.maxCalls - this.callCount);
+      if (!remaining.length) return;
+      await this.replyToCalls(messages, { tool_calls: remaining.map(source => ({
+        function: { name: FETCH, arguments: JSON.stringify({ url: source.url }) }
+      })) }, catalog);
+    }
+  }
 }
 
 async function researchAnswer(provider, capabilities, settings, options) {
@@ -285,7 +318,8 @@ async function researchAnswer(provider, capabilities, settings, options) {
   const model = capabilities.models.find(candidate => candidate.id === settings.model);
   const contextTokens = Math.min(settings.generation.contextTokens || 262144, model?.contextWindow || 8192);
   const sourceBudget = Math.max(500, Math.floor(Math.min(contextTokens * 2, 64000) / settings.research.maxCalls));
-  const research = new ResearchTurn(provider, capabilities, settings, { ...options, sourceBudget });
+  const primary = web ? primaryRequest(options.question) : null;
+  const research = new ResearchTurn(provider, capabilities, settings, { ...options, sourceBudget, primary });
   const catalog = settings.toolCalling ? research.buildTools(web, settings.approvedMcp) : new Map();
   const tools = [...catalog.values()].map(entry => entry.spec);
   const messages = [
@@ -313,14 +347,20 @@ async function researchAnswer(provider, capabilities, settings, options) {
     completion = await generation(true, choice);
     if (completion.message.tool_calls?.length) {
       await research.replyToCalls(messages, completion.message, catalog);
+      if (primary && research.searchSucceeded) {
+        await research.followPrimarySources(messages, catalog);
+        if (verifiedSources([...research.sources.values()], primary).length >= primary.count) break;
+      }
       continue;
     }
     if (web && required && !research.searchSucceeded && ![...research.executed].some(key => key.startsWith(SEARCH + '\0'))) {
       const query = options.question.replace(/^.*?\b(?:search (?:the (?:internet|web) )?for|look up)\s+/i, '').split(/[.!?]\s/)[0];
       await research.appTool(messages, catalog, SEARCH, { query });
+      await research.followPrimarySources(messages, catalog);
+      if (primary && verifiedSources([...research.sources.values()], primary).length >= primary.count) break;
       continue;
     }
-    const needsPages = web && sourcePrompt.test(options.question);
+    const needsPages = web && !primary && sourcePrompt.test(options.question);
     const count = /\b(?:3|three)\b/i.test(options.question) ? 3 : 1;
     if (needsPages && research.retrieved < count) {
       const available = [...research.sources.values()].filter(source => !source.retrieved
@@ -337,6 +377,31 @@ async function researchAnswer(provider, capabilities, settings, options) {
     }
     exhausted = false;
     break;
+  }
+  if (primary) {
+    const verified = verifiedSources([...research.sources.values()], primary);
+    if (!verified.length) {
+      return {
+        modelConfigured: true, answer: research.searchSucceeded
+          ? 'I found search results. I could not verify the requested information at official sources.'
+          : 'I could not complete an internet search to verify the official sources.',
+        sources: [], activity: research.activity,
+        research: {
+          performed: research.searchSucceeded || research.retrieved > 0,
+          searched: research.searchSucceeded, pages: research.retrieved, verifiedOfficial: 0, limited: true
+        },
+        metrics: { durationMs: Date.now() - started, tokens: usage || null }
+      };
+    }
+    const summary = await summarizePrimary(provider, capabilities, settings, options.question, verified, research.signal, options.voice);
+    const limited = verified.length < primary.count;
+    const introduction = limited ? 'I verified ' + verified.length + ' of the ' + primary.count + ' requested sources.\n\n' : '';
+    return {
+      modelConfigured: true, answer: introduction + summary.answer,
+      sources: verified.map(({ content: _content, ...source }) => source), activity: research.activity,
+      research: { performed: true, searched: research.searchSucceeded, pages: research.retrieved, verifiedOfficial: verified.length, limited },
+      metrics: { durationMs: Date.now() - started, tokens: usage + summary.usage || null }
+    };
   }
   if (exhausted || !text(completion?.message.content)) {
     messages.push({ role: 'user', content: 'Give the final answer now using the evidence already retrieved. State any missing verification.' });

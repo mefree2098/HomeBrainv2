@@ -137,6 +137,7 @@ async function readPublicResponse(response) {
 
 const skipped = new Set(['script', 'style', 'svg', 'noscript', 'nav', 'footer', 'aside', 'template', 'form']);
 const blocks = new Set(['p', 'div', 'li', 'tr', 'section', 'h1', 'h2', 'h3', 'h4', 'blockquote', 'br']);
+const linkedHeadings = new Set(['h2', 'h3', 'h4']);
 let htmlParser;
 
 function attr(node, name) {
@@ -161,6 +162,27 @@ function plainText(node, limit) {
     if (output.length > limit) break;
   }
   return output.replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function articleLinks(document, base) {
+  const links = new Map();
+  for (const node of children(document)) {
+    const heading = linkedHeadings.has(node.tagName);
+    const linkedHeading = node.tagName === 'a' && node.childNodes?.some(child => linkedHeadings.has(child.tagName));
+    if (!heading && !linkedHeading) continue;
+    const anchor = linkedHeading ? node : [...children(node)].find(child => child.tagName === 'a');
+    const href = attr(anchor || {}, 'href');
+    const title = plainText(node, 240);
+    if (!href || href.startsWith('#') || title.length < 14) continue;
+    try {
+      const url = publicUrl(new URL(href, base).href);
+      if (url !== base && !links.has(url)) links.set(url, { url, title: title.slice(0, 240) });
+    } catch {
+      // An index can contain mail, download, and navigation links.
+    }
+    if (links.size >= 16) break;
+  }
+  return [...links.values()];
 }
 
 async function pageText(page, limit) {
@@ -208,7 +230,7 @@ async function pageText(page, limit) {
   return {
     url: page.url, title: text(title).slice(0, 240) || new URL(page.url).hostname,
     publishedAt: validDate ? publishedAt : undefined,
-    content: content.slice(0, limit), truncated: content.length > limit
+    content: content.slice(0, limit), truncated: content.length > limit, links: articleLinks(document, page.url)
   };
 }
 
