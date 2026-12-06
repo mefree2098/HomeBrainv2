@@ -15,6 +15,11 @@ from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.wakeword import WakeWordRuntime
 
 SAMPLE_RATE = 16000
+SPEECH_FRAME_SAMPLES = SAMPLE_RATE // 50
+SPEECH_WINDOW = np.hanning(SPEECH_FRAME_SAMPLES).astype(np.float32)
+# With 20 ms frames, FFT bins are 50 Hz apart. Voice activity uses 200 to 4000 Hz.
+SPEECH_BINS = slice(4, 81)
+SPEECH_ENERGY_SCALE = 2.0 / (SPEECH_FRAME_SAMPLES * np.sum(SPEECH_WINDOW**2) * 32768.0**2)
 PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
 PRE_ROLL_BYTES = int(1.8 * PCM_BYTES_PER_SECOND)
 TAIL_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
@@ -23,6 +28,8 @@ MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MAX_SEGMENT_BYTES = int(1.75 * PCM_BYTES_PER_SECOND)
 MAX_SILENCE_WAIT_BYTES = PCM_BYTES_PER_SECOND
 MIN_RMS = 0.004
+NOISE_HISTORY_FRAMES = 150
+NOISE_MARGIN = 1.45
 MIN_WORD_CONFIDENCE = 0.75
 MIN_STOP_WORD_CONFIDENCE = 0.80
 MAX_INTERRUPTION_THRESHOLD = 0.012
@@ -47,6 +54,18 @@ STOP_BEGINNING = re.compile(
     r"^(?:(?:hey )?(?:anna|henry) |please |(?:can|could|would) you )*(?:stop|shut|be quiet)\b"
 )
 STOP_WORDS = frozenset({"stop", "talking", "speaking", "listening", "shut", "up", "quiet"})
+
+
+def _speech_levels(pcm: bytes, *, include_partial: bool = False) -> np.ndarray:
+    samples = np.frombuffer(pcm, dtype="<i2")
+    remainder = len(samples) % SPEECH_FRAME_SAMPLES
+    if remainder and include_partial:
+        samples = np.pad(samples, (0, SPEECH_FRAME_SAMPLES - remainder))
+    elif remainder:
+        samples = samples[:-remainder]
+    frames = samples.reshape(-1, SPEECH_FRAME_SAMPLES) * SPEECH_WINDOW
+    spectrum = np.fft.rfft(frames, axis=1)[:, SPEECH_BINS]
+    return np.sqrt(np.sum(np.abs(spectrum)**2, axis=1) * SPEECH_ENERGY_SCALE)
 
 
 def spoken_stop_command(text: str) -> bool:
@@ -105,7 +124,7 @@ class WakeVerifier:
         self.interruption_bytes = 0
         self._recognize(bytes(PCM_BYTES_PER_SECOND // 4))
         self.history = PcmRingBuffer(PRE_ROLL_BYTES + TAIL_BYTES)
-        self.recent_levels: deque[float] = deque(maxlen=32)
+        self.recent_levels: deque[float] = deque(maxlen=NOISE_HISTORY_FRAMES)
         self.reset()
 
     def reset(self) -> None:
@@ -121,11 +140,13 @@ class WakeVerifier:
     def _voice_window_ready(
         self, pcm: bytes, threshold: float | None = None, *, max_segment: int = MAX_SEGMENT_BYTES
     ) -> bool:
-        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-        rms = float(np.sqrt(np.mean(samples * samples)))
+        levels = _speech_levels(pcm, include_partial=True)
+        if not levels.size:
+            return False
+        rms = float(np.sqrt(np.mean(levels * levels)))
         if threshold is None:
-            threshold = max(MIN_RMS, min(self.recent_levels, default=0.0) * 1.7)
-            self.recent_levels.append(rms)
+            threshold = self.command_threshold()
+            self.recent_levels.extend(levels)
         voiced = rms >= threshold
         self.silence_bytes = 0 if voiced else self.silence_bytes + len(pcm)
         if self.wait_for_silence:
@@ -147,16 +168,11 @@ class WakeVerifier:
         )
 
     def command_threshold(self) -> float:
-        floor = float(np.quantile(tuple(self.recent_levels), 0.4)) if self.recent_levels else 0.0
-        return max(MIN_RMS, min(0.045, floor * 1.9))
+        floor = float(np.quantile(tuple(self.recent_levels), 0.25)) if self.recent_levels else 0.0
+        return max(MIN_RMS, floor * NOISE_MARGIN)
 
     def voiced_frames(self, pcm: bytes, threshold: float) -> np.ndarray:
-        frame_samples = SAMPLE_RATE // 50
-        samples = np.frombuffer(pcm, dtype="<i2")
-        frame_count = len(samples) // frame_samples
-        frames = samples[: frame_count * frame_samples].reshape(-1, frame_samples).astype(np.float32) / 32768
-        rms = np.sqrt(np.mean(frames * frames, axis=1))
-        return rms >= threshold
+        return _speech_levels(pcm) >= threshold
 
     def process(self, pcm: bytes, detector: WakeWordRuntime) -> WakeCandidate | None:
         if not pcm:
