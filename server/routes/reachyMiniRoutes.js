@@ -708,7 +708,7 @@ router.post('/:deviceId/conversation/ask', conversationRateLimit, async (req, re
     return conversationReply(req, res, async options => {
       const result = await reachyConversationService.invoke(device, {
         operation: 'ask', question: req.body?.question
-      }, options);
+      }, { ...options, wakeWord: req.body?.wakeWord });
       return { modelConfigured: result.modelConfigured, answer: result.answer };
     }, 'Could not answer this Reachy question.');
   } catch (error) {

@@ -132,7 +132,9 @@ class ResearchTurn {
 
   async search(input) {
     const query = publicQuery(input.query, this.provider.pin);
-    const restricted = this.privateContextRead || (this.options.hasAttachments && !this.options.attachmentSearchAllowed);
+    const restricted = this.privateContextRead
+      || (this.options.voice && this.options.history?.length)
+      || (this.options.hasAttachments && !this.options.attachmentSearchAllowed);
     if (restricted) {
       const asked = new Set(this.question.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
       if ((query.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).some(word => !asked.has(word))) {

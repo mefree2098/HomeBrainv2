@@ -224,11 +224,29 @@ async function invoke(device, input, options = {}) {
   const operation = input.operation;
   let output;
   if (operation === 'ask') {
-    output = await localModel.answerQuestion(input.question, settings, { ...options, voice: true, registeredTools: nativeTools(device) });
+    const wakeWord = text(options.wakeWord).toLowerCase();
+    const safeSettings = device.settings?.reachy?.safeSettings;
+    if (options.wakeWord !== undefined && (!wakeWord.startsWith('hey ')
+      || !device.supportedWakeWords?.some(phrase => text(phrase).toLowerCase() === wakeWord)
+      || safeSettings?.wakeWordEnabled === false || safeSettings?.microphoneEnabled === false)) {
+      throw problem(403, 'This wake phrase is disabled for this Reachy.');
+    }
+    const previous = latestAnswers.get(id(device));
+    const modelScope = String(settings.address || '') + '\0' + String(settings.model || '');
+    const history = wakeWord && previous?.wakeWord === wakeWord && previous.modelScope === modelScope
+      && previous.contextUntil > Date.now() ? previous.history : [];
+    output = await localModel.answerQuestion(input.question, settings, {
+      ...options, history, voice: true, registeredTools: nativeTools(device)
+    });
     if (output.modelConfigured && !options.signal?.aborted) {
       if (latestAnswers.size >= 64) latestAnswers.delete(latestAnswers.keys().next().value);
       latestAnswers.set(id(device), {
         expires: Date.now() + 30 * 60 * 1000,
+        contextUntil: Date.now() + 3 * 60 * 1000,
+        wakeWord,
+        modelScope,
+        history: [...history, { role: 'user', content: text(input.question) },
+          { role: 'assistant', content: text(output.answer) }].slice(-4),
         result: {
           recordedAt: new Date().toISOString(), answer: output.answer,
           sources: output.sources || [], research: output.research, metrics: output.metrics

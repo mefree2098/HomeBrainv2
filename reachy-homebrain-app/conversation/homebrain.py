@@ -40,12 +40,15 @@ async def invoke_tool(
 
 
 async def ask_local(
-    session: aiohttp.ClientSession, url: str, headers: dict[str, str], question: object
+    session: aiohttp.ClientSession, url: str, headers: dict[str, str], question: object, wake_word: str | None = None
 ) -> dict:
+    payload = {"question": question}
+    if wake_word:
+        payload["wakeWord"] = wake_word
     async with session.post(
         f"{url}/ask",
         headers={**headers, "Accept": "text/event-stream"},
-        json={"question": question},
+        json=payload,
         allow_redirects=False,
     ) as response:
         if response.status != 404:
@@ -127,7 +130,10 @@ class HomeBrain(Tool):
             timeout = aiohttp.ClientTimeout(total=135 if operation == "ask" else 17)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 if operation == "ask":
-                    body = await ask_local(session, url, config.auth_headers(), kwargs.get("question"))
+                    body = await ask_local(
+                        session, url, config.auth_headers(), kwargs.get("question"),
+                        getattr(deps, "homebrain_wake_word", None),
+                    )
                 else:
                     body = await invoke_tool(session, url, config.auth_headers(), kwargs)
                 if body.get("state") == "running" and operation in CONTROL_OPERATIONS:

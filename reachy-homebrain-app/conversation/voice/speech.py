@@ -173,6 +173,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
 
     def begin_turn(self, wake_word: str) -> None:
         self.reply_wake_word = wake_word
+        self.deps.homebrain_wake_word = wake_word
         self.reply_task = None
         self.command_ready = False
         self.homebrain_resolved = False
@@ -181,6 +182,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
 
     def end_turn(self) -> None:
         self.reply_wake_word = None
+        self.deps.homebrain_wake_word = None
         self.command_ready = False
         self.deps.homebrain_transcript = None
         self._cancel_reply()
@@ -232,7 +234,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
             url = f"{config.http_base_url}/api/reachy-mini/{config.device_id}/conversation"
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=128)) as session:
-                    result = await ask_local(session, url, config.auth_headers(), question)
+                    result = await ask_local(session, url, config.auth_headers(), question, wake_word)
                 if result.get("modelConfigured") and isinstance(result.get("answer"), str):
                     answer = result["answer"]
                 elif result.get("modelConfigured") is False:
