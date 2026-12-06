@@ -2,7 +2,7 @@
 
 These files extend the stock Reachy Mini Conversation app. They use the existing HomeBrain pairing on the same robot, which must be active before the tool can connect.
 
-1. Install HomeBrain's managed companion 0.1.6 and the official Reachy Mini Conversation app. Build this directory with `uv build --wheel`, copy the wheel to Reachy, and install it with `/venvs/apps_venv/bin/python3 -m pip install homebrain_reachy_conversation_tool-0.3.4-py3-none-any.whl`.
+1. Install HomeBrain's managed companion 0.1.6 and the official Reachy Mini Conversation app. Build this directory with `uv build --wheel`, copy the wheel to Reachy, and install it with `/venvs/apps_venv/bin/python3 -m pip install homebrain_reachy_conversation_tool-0.3.5-py3-none-any.whl`.
 2. Copy `profile.md` into `user_personalities/homebrain/profile.md` inside the Conversation instance. On a Wireless robot this is typically under `~/.config/reachy_mini/conversation_app/`. Select **HomeBrain** in the official app.
 3. In HomeBrain, open **Reachy Mini**, select the robot, and enable **HomeBrain tools** in **Reachy Conversation**.
 
@@ -12,6 +12,6 @@ For wake-activated replies, extract the [small English Vosk model](https://alpha
 
 Configure the robot's `supportedWakeWords` with the full phrases through its admin settings endpoint. Each phrase needs a trained HomeBrain wake model and an active HomeBrain profile with a saved ElevenLabs voice. Set `realtimeVoiceProfileId` through the admin Conversation settings endpoint to enable ElevenLabs.
 
-Launch `homebrain_realtime_conversation` on Reachy. The app checks each wake candidate locally, plays a ready chime, and sends the request to Reachy Conversation's transcription service. The matching profile supplies the voice for the Eleven v4 Turbo Text to Dialogue reply. The ElevenLabs API key stays on the hub. The managed app keeps the robot awake while it runs and releases normal control when stopped.
+Launch `homebrain_realtime_conversation` on Reachy. The app checks trained wake detections and short speech windows locally for an exact enabled phrase. It plays a ready chime on confirmation and sends the request to Reachy Conversation's transcription service. Clear light commands and web research requests go directly to HomeBrain after transcription. The matching profile supplies the voice for the Eleven v4 Turbo Text to Dialogue reply. The ElevenLabs API key stays on the hub. The managed app keeps the robot awake while it runs and releases normal control when stopped.
 
 For general questions, enter a local model server IP address and optional port, enter a PIN or API key if that server requires one, and discover its models. Select a model and save the personality prompt. HomeBrain sends general questions and that prompt to the selected server. With an empty model configuration, the HomeBrain personality uses the stock Conversation service for general answers.

@@ -11,7 +11,11 @@ import numpy as np
 from dotenv import load_dotenv
 from reachy_mini import ReachyMini
 from reachy_mini_conversation_app import app_lifecycle
-from reachy_mini_conversation_app.config import refresh_runtime_config_from_env, set_custom_profile, set_instance_path
+from reachy_mini_conversation_app.config import (
+    refresh_runtime_config_from_env,
+    set_custom_profile,
+    set_instance_path,
+)
 from reachy_mini_conversation_app.console import LocalStream
 from reachy_mini_conversation_app.main import resolve_instance_path
 from reachy_mini_conversation_app.moves import MovementManager
@@ -32,9 +36,11 @@ REPLY_TIMEOUT_SECONDS = 135
 
 
 def ready_chime() -> np.ndarray:
-    seconds = np.arange(1600) / SAMPLE_RATE
-    envelope = np.sin(np.pi * seconds / seconds[-1]) ** 2
-    return (2400 * envelope * np.sin(2 * np.pi * 740 * seconds)).astype(np.int16)
+    duration = 0.16
+    seconds = np.arange(round(duration * SAMPLE_RATE)) / SAMPLE_RATE
+    envelope = np.minimum(np.minimum(seconds / 0.012, (duration - seconds) / 0.035), 1.0)
+    phase = 2 * np.pi * (780 * seconds + 750 * seconds**2)
+    return (0.48 * envelope * np.sin(phase)).astype(np.float32)
 
 
 class WakeConversationClient(HomeBrainClient):
@@ -43,7 +49,9 @@ class WakeConversationClient(HomeBrainClient):
         self.verifier_path = verifier_path
         self.verifier: WakeVerifier | None = None
         self.handler = WakeSpeechHandler(
-            ToolDependencies(self.robot, MovementManager(current_robot=self.robot), instance_path=instance_path),
+            ToolDependencies(
+                self.robot, MovementManager(current_robot=self.robot), instance_path=instance_path
+            ),
             instance_path=instance_path,
         )
         self.handler.deps.homebrain_config = self.config
@@ -159,7 +167,7 @@ class WakeConversationClient(HomeBrainClient):
         self.reply_deadline = self.capture_deadline + REPLY_TIMEOUT_SECONDS
         self.stats["wakeWordsDetected"] += 1
         LOGGER.info("Confirmed local wake phrase: %s", phrase)
-        await self.handler.output_queue.put_reply(ready_chime())
+        self.robot.media.push_audio_sample(ready_chime())
         await self._transcribe_pcm(trailing_pcm + following_pcm)
 
     async def _continue_turn(self, pcm: bytes, now: float) -> None:
@@ -167,9 +175,10 @@ class WakeConversationClient(HomeBrainClient):
         if not handler.command_ready and now < self.capture_deadline:
             await self._transcribe_pcm(pcm)
             return
-        if handler.command_ready and now < self.reply_deadline:
-            if handler.reply_task is None or not handler.reply_task.done() or handler.playback_pending_frames:
-                return
+        if handler.command_ready and now < self.reply_deadline and (
+            handler.reply_task is None or not handler.reply_task.done() or handler.playback_pending_frames
+        ):
+            return
         finished_reply = handler.reply_task is not None and handler.reply_task.done()
         handler.end_turn()
         self.rearm_at = max(now, handler.playback_until) + ECHO_TAIL_SECONDS
