@@ -1,6 +1,8 @@
+from threading import Lock
+
 import pytest
 
-from reachy_homebrain.conversation.wake import WakeVerifier, spoken_stop_command
+from reachy_homebrain.conversation.wake import PCM_BYTES_PER_SECOND, WakeVerifier, spoken_stop_command
 
 
 @pytest.mark.parametrize(
@@ -47,3 +49,21 @@ def test_incomplete_stop_waits_for_a_pause():
     assert verifier.confirm_interruption(pcm, (), complete=True).stop
     assert spoken_stop_command("Anna, please stop talking.")
     assert not spoken_stop_command("Who said shut up?")
+
+
+def test_reused_decoder_returns_timestamps_relative_to_each_capture():
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    verifier.interruption_decoder = object()
+    verifier.interruption_lock = Lock()
+    verifier.interruption_bytes = 0
+    results = iter([
+        [{"word": "stop", "start": 0.2, "end": 0.7}],
+        [{"word": "why", "start": 1.2, "end": 1.6}],
+    ])
+    verifier._decode = lambda _recognizer, _pcm: next(results)
+    pcm = bytes(PCM_BYTES_PER_SECOND)
+
+    assert verifier._recognize(pcm)[0]["start"] == pytest.approx(0.2)
+    following = verifier._recognize(pcm)[0]
+    assert following["start"] == pytest.approx(0.2)
+    assert following["end"] == pytest.approx(0.6)

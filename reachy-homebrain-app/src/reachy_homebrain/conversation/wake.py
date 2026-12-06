@@ -6,6 +6,7 @@ from collections import deque
 from difflib import SequenceMatcher
 from itertools import pairwise
 from pathlib import Path
+from threading import Lock
 from typing import NamedTuple
 
 import numpy as np
@@ -97,6 +98,11 @@ class WakeVerifier:
         SetLogLevel(-1)
         self.model = Model(str(model_path))
         self.recognizer_factory = KaldiRecognizer
+        self.interruption_decoder = KaldiRecognizer(self.model, SAMPLE_RATE)
+        self.interruption_decoder.SetWords(True)
+        self.interruption_lock = Lock()
+        self.interruption_bytes = 0
+        self._recognize(bytes(PCM_BYTES_PER_SECOND // 4))
         self.history = PcmRingBuffer(PRE_ROLL_BYTES + TAIL_BYTES)
         self.recent_levels: deque[float] = deque(maxlen=32)
         self.reset()
@@ -218,15 +224,29 @@ class WakeVerifier:
         return Interruption(pcm[max(0, start - COMMAND_PRE_ROLL_BYTES):], stop)
 
     def _recognize(self, pcm: bytes, grammar: list[str] | None = None) -> list[dict]:
-        args = (self.model, SAMPLE_RATE)
         if grammar is not None:
-            args += (json.dumps(grammar),)
-        recognizer = self.recognizer_factory(*args)
-        recognizer.SetWords(True)
+            recognizer = self.recognizer_factory(self.model, SAMPLE_RATE, json.dumps(grammar))
+            recognizer.SetWords(True)
+            return self._decode(recognizer, pcm)
+
+        with self.interruption_lock:
+            # Keep the decoding graph warm. Vosk starts a fresh utterance
+            # after FinalResult but reports timestamps across all the input.
+            offset = self.interruption_bytes / PCM_BYTES_PER_SECOND
+            recognized = self._decode(self.interruption_decoder, pcm)
+            self.interruption_bytes += len(pcm)
+        for word in recognized:
+            word["start"] = max(0.0, word["start"] - offset)
+            word["end"] = max(0.0, word["end"] - offset)
+        return recognized
+
+    @staticmethod
+    def _decode(recognizer, pcm: bytes) -> list[dict]:
         recognized = []
         block_bytes = PCM_BYTES_PER_SECOND // 5
         for start in range(0, len(pcm), block_bytes):
-            if recognizer.AcceptWaveform(pcm[start : start + block_bytes]):
+            end = start + block_bytes
+            if recognizer.AcceptWaveform(pcm[start:end]) and end < len(pcm):
                 recognized.extend(json.loads(recognizer.Result()).get("result", []))
         recognized.extend(json.loads(recognizer.FinalResult()).get("result", []))
         return recognized
