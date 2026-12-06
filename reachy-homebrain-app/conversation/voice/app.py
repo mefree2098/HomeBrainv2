@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from reachy_mini import ReachyMini
 from reachy_mini_conversation_app import app_lifecycle
 from reachy_mini_conversation_app.config import (
+    USER_PERSONALITIES_DIRNAME,
     refresh_runtime_config_from_env,
     set_custom_profile,
     set_instance_path,
@@ -61,6 +62,7 @@ class WakeConversationClient(HomeBrainClient):
         self.rearm_at = 0.0
         self.confirmation: asyncio.Task[tuple[str, bytes] | None] | None = None
         self.following_audio = PcmRingBuffer(3 * SAMPLE_RATE * 2)
+        self.transcription_buffer = PcmRingBuffer(round(self.config.command_audio_max_s * SAMPLE_RATE * 2))
 
     async def _audio_loop(self, stop_event: Event) -> None:
         await self.authenticated.wait()
@@ -112,6 +114,7 @@ class WakeConversationClient(HomeBrainClient):
             self.confirmation.cancel()
             self.confirmation = None
         self.following_audio.clear()
+        self.transcription_buffer.clear()
         if self.verifier is not None:
             self.verifier.reset()
 
@@ -123,7 +126,6 @@ class WakeConversationClient(HomeBrainClient):
             and self._privacy["microphoneEnabled"]
             and self._privacy["wakeWordEnabled"]
             and self._wake_config_pending is None
-            and self.handler.connection is not None
         )
 
     async def _on_pcm(self, pcm: bytes) -> None:
@@ -190,14 +192,20 @@ class WakeConversationClient(HomeBrainClient):
             await handler._restart_session()
 
     async def _transcribe_pcm(self, pcm: bytes) -> None:
-        if pcm:
-            await self.handler.receive((SAMPLE_RATE, np.frombuffer(pcm, dtype="<i2")))
+        self.transcription_buffer.append(pcm)
+        if self.handler.connection is not None and len(self.transcription_buffer):
+            buffered = self.transcription_buffer.snapshot()
+            self.transcription_buffer.clear()
+            await self.handler.receive((SAMPLE_RATE, np.frombuffer(buffered, dtype="<i2")))
 
 
 class HomeBrainConversationApp(HomeBrainReachyApp):
     """Take the normal managed app slot and release it for iOS control."""
 
     def run(self, reachy_mini: ReachyMini, stop_event: Event) -> None:
+        if not LOGGER.hasHandlers():
+            LOGGER.addHandler(logging.StreamHandler())
+        LOGGER.setLevel(logging.INFO)
         config_path = _default_config_path(self)
         instance_path = str(resolve_instance_path(self._get_instance_path().parent))
         set_instance_path(instance_path)
@@ -205,7 +213,7 @@ class HomeBrainConversationApp(HomeBrainReachyApp):
             refresh_runtime_config_from_env()
         load_startup_settings_into_runtime(instance_path)
         load_settings_into_runtime(instance_path)
-        set_custom_profile("homebrain")
+        set_custom_profile(f"{USER_PERSONALITIES_DIRNAME}/homebrain")
         app_lifecycle.initialize_tools_with_default_fallback(instance_path, LOGGER)
         app_lifecycle.wake_up_if_sleeping(reachy_mini, LOGGER)
         run_companion(
