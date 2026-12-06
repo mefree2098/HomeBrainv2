@@ -25,6 +25,11 @@ FRAME_BYTES = 640
 SPEECH_TIMEOUT_SECONDS = 180
 RESEARCH_ACK = "Let me research that."
 LOCAL_REPLY = ContextVar("homebrain_local_reply", default=False)
+SOURCE_FOOTER = re.compile(
+    r"(?:^|\n)[ \t]*(?:#{1,6}[ \t]+)?\*{0,2}(?:sources|references)[*:.]*(?=\s|$)"
+    r"(?:[\s,;.*-]|\[\d+\])*\Z",
+    re.IGNORECASE,
+)
 LIGHT_COMMAND = re.compile(
     r"(?:please )?(?:(?:can|could|would) you )?(?:please )?(?:turn|switch) "
     r"(?:(?P<first>on|off) (?P<after>.+)|(?P<before>.+) (?P<last>on|off))"
@@ -38,6 +43,10 @@ WEATHER_QUESTION = re.compile(
     r"^(?:what(?:'s| is)|how(?:'s| is)|tell me|give me|show me)\b.*\b(?:weather|forecast)\b"
 )
 FOLLOW_UP_QUESTION = re.compile(r"^(?:and )?(?:who|what|when|where|why|which|how)\b")
+
+
+def spoken_reply(text: str) -> str:
+    return re.sub(r"[ \t]*\[\d+\]", "", SOURCE_FOOTER.sub("", text)).rstrip()
 
 
 def spoken_light_command(transcript: str) -> dict[str, str] | None:
@@ -127,6 +136,9 @@ class HomeBrainSpeechHandler(HuggingFaceRealtimeHandler):
         )
 
     async def _receive_reply(self, text: str, wake_word: str | None) -> None:
+        text = spoken_reply(text)
+        if not text:
+            return
         try:
             async for audio in reply_frames(text, wake_word, getattr(self.deps, "homebrain_config", None)):
                 await self.output_queue.put_reply(audio)
@@ -161,7 +173,7 @@ class HomeBrainSpeechHandler(HuggingFaceRealtimeHandler):
         ):
             self.replied_locally = True
             super()._emit_transcript("assistant", answer, True)
-            self._speak_reply(re.sub(r"\s*\[\d+\]", "", answer))
+            self._speak_reply(answer)
             notification = completed_tool.model_copy(update={"result": {"spokenByHomeBrain": True}})
             token = LOCAL_REPLY.set(True)
             try:
@@ -359,7 +371,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
                 LOGGER.warning("HomeBrain could not answer the routed question")
         if self.command_ready and self.reply_wake_word == wake_word:
             HuggingFaceRealtimeHandler._emit_transcript(self, "assistant", answer, True)
-            await self._receive_reply(re.sub(r"\s*\[\d+\]", "", answer), wake_word)
+            await self._receive_reply(answer, wake_word)
 
     def _speak_reply(self, text: str) -> None:
         if self.command_ready and not self.direct_request:
