@@ -2,7 +2,7 @@
 
 These files extend the stock Reachy Mini Conversation app. They use the existing HomeBrain pairing on the same robot, which must be active before the tool can connect.
 
-1. Install HomeBrain's managed companion 0.1.5 and the official Reachy Mini Conversation app. Build this directory with `uv build --wheel`, copy the wheel to Reachy, and install it with `/venvs/apps_venv/bin/python3 -m pip install homebrain_reachy_conversation_tool-0.3.1-py3-none-any.whl`.
+1. Install HomeBrain's managed companion 0.1.6 and the official Reachy Mini Conversation app. Build this directory with `uv build --wheel`, copy the wheel to Reachy, and install it with `/venvs/apps_venv/bin/python3 -m pip install homebrain_reachy_conversation_tool-0.3.2-py3-none-any.whl`.
 2. Copy `profile.md` into `user_personalities/homebrain/profile.md` inside the Conversation instance. On a Wireless robot this is typically under `~/.config/reachy_mini/conversation_app/`. Select **HomeBrain** in the official app.
 3. In HomeBrain, open **Reachy Mini**, select the robot, and enable **HomeBrain tools** in **Reachy Conversation**.
 

@@ -32,6 +32,7 @@ _SHA256 = re.compile(r"^[A-Fa-f0-9]{64}$")
 MAX_ASSET_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 96 * 1024 * 1024
 FRAME_SAMPLES = 1_280  # OpenWakeWord's efficient 80 ms unit at 16 kHz.
+SPEECH_TAIL_FRAMES = 5
 FEATURE_MODEL_ORIGIN = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1"
 FEATURE_MODELS = {
     "melspectrogram.onnx": ("melspec_model_path", "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"),
@@ -290,6 +291,7 @@ class OpenWakeWordDetector:
         self.clock = clock
         self._buffer = bytearray()
         self._last_detect: dict[str, float] = {}
+        self._recent_speech_frames = 0
         self._suspended = False
         self._lock = threading.Lock()
 
@@ -301,6 +303,10 @@ class OpenWakeWordDetector:
     def resume(self) -> None:
         with self._lock:
             self._buffer.clear()
+            self._recent_speech_frames = 0
+            reset = getattr(self.model, "reset", None)
+            if callable(reset):
+                reset()
             self._suspended = False
 
     def process_pcm(self, pcm_s16le: bytes) -> list[WakeWordDetection]:
@@ -315,13 +321,16 @@ class OpenWakeWordDetector:
                 del self._buffer[:frame_bytes]
                 frame = np.frombuffer(raw, dtype="<i2")
                 rms = float(np.sqrt(np.mean(np.square(frame.astype(np.float32) / 32_768.0))))
-                if rms < self.min_rms:
-                    continue
+                self._recent_speech_frames = (
+                    SPEECH_TAIL_FRAMES if rms >= self.min_rms else max(0, self._recent_speech_frames - 1)
+                )
                 try:
                     predictions = self.model.predict(frame)
                 except Exception as exc:
                     raise WakeWordError("OpenWakeWord inference failed") from exc
-                if not isinstance(predictions, dict):
+                # The model's time window includes silence after a wake phrase.
+                # Keep that audio in the feature stream and gate its detections.
+                if not self._recent_speech_frames or not isinstance(predictions, dict):
                     continue
                 now = self.clock()
                 for asset in self.assets:
