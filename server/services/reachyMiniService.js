@@ -833,6 +833,7 @@ class ReachyMiniService {
     this.pendingStopPreemptions = new Map();
     this.robotEventDebounce = new Map();
     this.updateOperations = new Map();
+    this.updateRequests = new Set();
     this.pendingAppManagement = new Map();
     this.pendingPrepareUpdates = new Map();
     this.pendingConfirmUpdates = new Map();
@@ -2761,6 +2762,20 @@ class ReachyMiniService {
   }
 
   async requestCompanionUpdate(deviceId, options = {}) {
+    const id = String(deviceId);
+    if (this.updateRequests.has(id)) {
+      throw createServiceError('A Reachy companion update is already in progress for this robot', 409,
+        'REACHY_UPDATE_IN_PROGRESS');
+    }
+    this.updateRequests.add(id);
+    try {
+      return await this._requestCompanionUpdate(deviceId, options);
+    } finally {
+      this.updateRequests.delete(id);
+    }
+  }
+
+  async _requestCompanionUpdate(deviceId, options) {
     if (this.shuttingDown) throw createUpdateCancelledError();
     const status = await this.checkCompanionUpdate(deviceId, { force: true });
     if (status.unavailableReason) {
@@ -2837,6 +2852,7 @@ class ReachyMiniService {
     const device = await this.getRobot(deviceId);
     const reachy = getReachySettings(device);
     const daemonStatus = await this.getDaemonAppStatus(device);
+    if (this.shuttingDown) throw createUpdateCancelledError();
     if (daemonStatus.name && !managedAppNames.has(daemonStatus.name)) {
       throw createServiceError(
         'Start the HomeBrain app on Reachy before installing a HomeBrain update.',

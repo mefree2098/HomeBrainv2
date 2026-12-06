@@ -1078,13 +1078,21 @@ test('a voice app update restarts the same HomeBrain stock app slot', async () =
     state: 'idle', updateAvailable: true, latestVersion: '0.2.0', aggregateSha256: 'b'.repeat(64)
   });
   let active = true;
+  let finishProbe;
+  const probing = new Promise(resolve => { finishProbe = resolve; });
   service.requestDaemon = async (_device, method, endpoint) => {
     calls.push([method, endpoint]);
+    if (calls.length === 1) await probing;
     if (method === 'GET') return active ? { state: 'running', info: { name: appName } } : null;
     if (endpoint === '/api/apps/stop-current-app') active = false;
     return {};
   };
-  const update = await service.requestCompanionUpdate(DEVICE_ID);
+  const pendingUpdate = service.requestCompanionUpdate(DEVICE_ID);
+  await tick();
+  assert.equal(calls.length, 1);
+  await assert.rejects(service.requestCompanionUpdate(DEVICE_ID), { code: 'REACHY_UPDATE_IN_PROGRESS' });
+  finishProbe();
+  const update = await pendingUpdate;
   assert.equal(update.accepted, true);
   assert.equal(device.settings.reachy.appManagement.appName, appName);
   await service.restartManagedApp(device, { safeRelease: false });
