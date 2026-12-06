@@ -34,14 +34,14 @@ from .wake import MODEL_NAME, PCM_BYTES_PER_SECOND, WakeCandidate, WakeCheck, Wa
 LOGGER = logging.getLogger(__name__)
 ECHO_TAIL_SECONDS = 0.30
 FOLLOW_UP_SECONDS = 6.0
-CHIME_PAUSE_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
+MAX_CHIME_WAIT_BYTES = int(0.25 * PCM_BYTES_PER_SECOND)
 TRANSCRIPTION_FRAME_BYTES = int(0.08 * PCM_BYTES_PER_SECOND)
 TRANSCRIPTION_END_SILENCE = bytes(int(0.65 * PCM_BYTES_PER_SECOND))
 REPLY_TIMEOUT_SECONDS = 135
 
 
 def ready_chime() -> np.ndarray:
-    duration = 0.16
+    duration = 0.10
     seconds = np.arange(round(duration * SAMPLE_RATE)) / SAMPLE_RATE
     envelope = np.minimum(np.minimum(seconds / 0.012, (duration - seconds) / 0.035), 1.0)
     phase = 2 * np.pi * (780 * seconds + 750 * seconds**2)
@@ -239,16 +239,19 @@ class WakeConversationClient(HomeBrainClient):
     async def _start_wake_command(self, pcm: bytes) -> None:
         self.wake_command_audio.append(pcm)
         audio = self.wake_command_audio.snapshot()
-        speaking = self.verifier.command_started(audio)
-        if not speaking and len(audio) < CHIME_PAUSE_BYTES:
+        voiced = self.verifier.voiced_frames(audio)
+        paused = len(voiced) >= 3 and not voiced[-3:].any()
+        command_started = np.count_nonzero(voiced[1:]) >= 10
+        if not command_started and not paused and len(audio) < MAX_CHIME_WAIT_BYTES:
             return
         preroll = self.wake_command_preroll or b""
         self.wake_command_preroll = None
         self.wake_command_audio.clear()
-        if not speaking:
-            self.chime_done_at = time.monotonic() + 0.20
+        play_chime = paused and not command_started
+        if play_chime:
+            self.chime_done_at = time.monotonic() + 0.14
             self.robot.media.push_audio_sample(ready_chime())
-        await self._transcribe_pcm((preroll if speaking else b"") + audio)
+        await self._transcribe_pcm((b"" if play_chime else preroll) + audio)
 
     async def _continue_turn(self, pcm: bytes, now: float) -> None:
         handler = self.handler
