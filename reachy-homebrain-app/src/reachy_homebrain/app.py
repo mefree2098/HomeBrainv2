@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,8 @@ def run_companion(
     config_path: str | Path,
     *,
     health_callback: Any = None,
+    client_factory: Callable[..., HomeBrainClient] = HomeBrainClient,
+    keep_awake: bool = False,
 ) -> None:
     store = SecureConfigStore(config_path)
     config = store.load()
@@ -61,6 +64,8 @@ def run_companion(
         store.save(config)
     if not config.device_token:
         config = activate_device(config, store, unit_id=live_unit_id)
+    if keep_awake:
+        config = replace(config, safe_shutdown="neutral", safe_disconnect="neutral")
     logging.getLogger().setLevel(getattr(logging, config.log_level))
     snapshot = SnapshotService(config, robot)
     volume = LocalVolumeService(robot)
@@ -89,7 +94,7 @@ def run_companion(
         receipt_path=release_manager.data_root / "installed-receipt.json",
         release_manager=release_manager,
     )
-    client = HomeBrainClient(
+    client = client_factory(
         config,
         robot,
         controller,

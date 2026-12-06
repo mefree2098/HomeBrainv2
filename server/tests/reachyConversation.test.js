@@ -12,6 +12,32 @@ const events = require('../services/eventStreamService');
 const localModel = require('../services/reachyLocalModelService');
 const conversation = require('../services/reachyConversationService');
 const credentials = require('../services/workflowCredentialService');
+const acknowledgments = require('../services/voiceAcknowledgmentService');
+const elevenLabs = require('../services/elevenLabsService');
+
+test('real-time speech uses the active voice for an enrolled full wake phrase', async (t) => {
+  const device = {
+    supportedWakeWords: ['Hey Anna', 'Hey Henry'],
+    settings: { reachy: {
+      conversation: { enabled: true, realtimeVoiceProfileId: 'paired-profile' },
+      safeSettings: { wakeWordEnabled: true, microphoneEnabled: true }
+    } }
+  };
+  const voices = { 'hey anna': 'anna-voice', 'hey henry': 'henry-voice' };
+  t.mock.method(acknowledgments, 'resolveProfileForWakeWord', async wakeWord => ({ voiceId: voices[wakeWord] }));
+  const stream = t.mock.method(elevenLabs, 'streamRealtimeSpeech', () => {});
+
+  for (const wakeWord of ['Hey Anna', 'Hey Henry']) {
+    await conversation.streamReply(device, { text: 'Hello.', wakeWord });
+  }
+  assert.deepEqual(stream.mock.calls.map(call => call.arguments[1]), ['anna-voice', 'henry-voice']);
+
+  await assert.rejects(conversation.streamReply(device, { text: 'Hello.', wakeWord: 'Anna' }), { status: 403 });
+  await assert.rejects(conversation.streamReply(device, { text: 'Hello.', wakeWord: 'Hey Hannah' }), { status: 403 });
+  device.settings.reachy.safeSettings.wakeWordEnabled = false;
+  await assert.rejects(conversation.streamReply(device, { text: 'Hello.', wakeWord: 'Hey Henry' }), { status: 403 });
+  assert.equal(stream.mock.callCount(), 2);
+});
 
 test('local model destinations accept private addresses and reject external and metadata addresses', () => {
   assert.equal(localModel.normalizeAddress('192.168.2.81'), 'http://192.168.2.81:11434');

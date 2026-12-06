@@ -11,7 +11,7 @@ import aiohttp
 import numpy as np
 from reachy_mini_conversation_app.huggingface_realtime import HuggingFaceRealtimeHandler
 
-from reachy_homebrain.config import SecureConfigStore
+from reachy_homebrain.config import HomeBrainConfig, SecureConfigStore
 
 LOGGER = logging.getLogger(__name__)
 CONFIG_PATH = Path.home() / ".config" / "homebrain-reachy" / "config.json"
@@ -20,16 +20,21 @@ FRAME_BYTES = 640
 LOCAL_REPLY = ContextVar("homebrain_local_reply", default=False)
 
 
-async def reply_frames(text: str) -> AsyncIterator[np.ndarray]:
-    config = SecureConfigStore(CONFIG_PATH).load()
+async def reply_frames(
+    text: str, wake_word: str | None = None, config: HomeBrainConfig | None = None
+) -> AsyncIterator[np.ndarray]:
+    config = config or SecureConfigStore(CONFIG_PATH).load()
     if not config.device_token or not config.http_base_url.startswith("https://"):
         raise ValueError("Pair Reachy with an HTTPS HomeBrain server first.")
     endpoint = f"{config.http_base_url}/api/reachy-mini/{config.device_id}/conversation/speech"
+    payload = {"text": text}
+    if wake_word is not None:
+        payload["wakeWord"] = wake_word
     timeout = aiohttp.ClientTimeout(total=43, connect=5, sock_read=35)
     async with (
         aiohttp.ClientSession(timeout=timeout) as session,
         session.post(
-            endpoint, headers=config.auth_headers(), json={"text": text}, allow_redirects=False
+            endpoint, headers=config.auth_headers(), json=payload, allow_redirects=False
         ) as response,
     ):
         if response.status != 200 or response.headers.get("X-HomeBrain-Audio-Rate") != str(SAMPLE_RATE):
@@ -77,6 +82,7 @@ class HomeBrainSpeechHandler(HuggingFaceRealtimeHandler):
         self.output_queue = ReplyQueue(self)
         self.reply_task: asyncio.Task | None = None
         self.replied_locally = False
+        self.reply_wake_word: str | None = None
 
     def _cancel_reply(self) -> None:
         if self.reply_task is not None and not self.reply_task.done():
@@ -84,11 +90,13 @@ class HomeBrainSpeechHandler(HuggingFaceRealtimeHandler):
 
     def _speak_reply(self, text: str) -> None:
         self._cancel_reply()
-        self.reply_task = asyncio.create_task(self._receive_reply(text), name="homebrain-speech")
+        self.reply_task = asyncio.create_task(
+            self._receive_reply(text, self.reply_wake_word), name="homebrain-speech"
+        )
 
-    async def _receive_reply(self, text: str) -> None:
+    async def _receive_reply(self, text: str, wake_word: str | None) -> None:
         try:
-            async for audio in reply_frames(text):
+            async for audio in reply_frames(text, wake_word, getattr(self.deps, "homebrain_config", None)):
                 await self.output_queue.put_reply(audio)
         except (aiohttp.ClientError, TimeoutError, OSError, ValueError) as error:
             LOGGER.warning("HomeBrain speech failed: %s", error)
@@ -150,3 +158,55 @@ class HomeBrainSpeechHandler(HuggingFaceRealtimeHandler):
             with suppress(asyncio.CancelledError):
                 await self.reply_task
         await super().shutdown()
+
+
+class WakeSpeechHandler(HomeBrainSpeechHandler):
+    """Use stock transcription only during a locally confirmed conversation."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.command_ready = False
+        self.deps.homebrain_command_allowed = lambda: self.command_ready
+
+    def begin_turn(self, wake_word: str) -> None:
+        self.reply_wake_word = wake_word
+        self.reply_task = None
+        self.command_ready = False
+        self.replied_locally = False
+        self.deps.homebrain_transcript = None
+
+    def end_turn(self) -> None:
+        self.reply_wake_word = None
+        self.command_ready = False
+        self.deps.homebrain_transcript = None
+        self._cancel_reply()
+
+    def _get_session_config(self, tool_specs):
+        # The managed HomeBrain app stays awake. The stock app retains its
+        # ordinary tools and sleep behavior when launched on its own.
+        return super()._get_session_config([tool for tool in tool_specs if tool["name"] == "homebrain"])
+
+    async def _send_startup_greeting_prompt(self) -> None:
+        return
+
+    def _idle_behavior_ready(self) -> bool:
+        return False
+
+    def _emit_transcript(self, role: str, text: str, final: bool = True) -> None:
+        if self.reply_wake_word is None:
+            return
+        if role == "user" and final:
+            if self.command_ready:
+                return
+            normalized = " ".join(text.casefold().split()).strip(".,!? ")
+            phrase = self.reply_wake_word.casefold()
+            if not normalized or normalized in {phrase, phrase.removeprefix("hey ")}:
+                return
+            self.command_ready = True
+        if role == "assistant" and not self.command_ready:
+            return
+        super()._emit_transcript(role, text, final)
+
+    def _speak_reply(self, text: str) -> None:
+        if self.command_ready:
+            super()._speak_reply(text)

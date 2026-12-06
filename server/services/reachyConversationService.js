@@ -10,6 +10,7 @@ const sceneService = require('./sceneService');
 const workflowService = require('./workflowService');
 const eventStreamService = require('./eventStreamService');
 const elevenLabsService = require('./elevenLabsService');
+const voiceAcknowledgmentService = require('./voiceAcknowledgmentService');
 const { createSafetyPolicy, id, normal } = require('./appleHome/catalog');
 const { SiriCommandService, controlLightTargets, problem } = require('./siriCommandService');
 const { matchingTargets } = require('./reachyTargetMatching');
@@ -162,7 +163,20 @@ async function streamReply(device, input, signal) {
   }
   const reply = text(input?.text);
   if (!reply || reply.length > 2400) throw problem(400, 'Provide reply text of up to 2,400 characters.');
-  const voiceId = await findRealtimeVoice(settings.realtimeVoiceProfileId);
+  let voiceId;
+  if (input.wakeWord === undefined) {
+    voiceId = await findRealtimeVoice(settings.realtimeVoiceProfileId);
+  } else {
+    const wakeWord = text(input.wakeWord).toLowerCase();
+    const safeSettings = device.settings?.reachy?.safeSettings;
+    if (!wakeWord.startsWith('hey ')
+      || !device.supportedWakeWords?.some(phrase => text(phrase).toLowerCase() === wakeWord)
+      || safeSettings?.wakeWordEnabled === false || safeSettings?.microphoneEnabled === false) {
+      throw problem(403, 'This wake phrase is disabled for this Reachy.');
+    }
+    const profile = await voiceAcknowledgmentService.resolveProfileForWakeWord(wakeWord);
+    voiceId = text(profile?.voiceId);
+  }
   if (!voiceId) throw problem(503, 'The selected HomeBrain profile has no active ElevenLabs voice.');
   return elevenLabsService.streamRealtimeSpeech(reply, voiceId, { signal });
 }

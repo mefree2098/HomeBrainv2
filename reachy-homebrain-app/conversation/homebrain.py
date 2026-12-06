@@ -78,11 +78,14 @@ class HomeBrain(Tool):
     }
 
     async def __call__(self, deps: ToolDependencies, **kwargs: object) -> dict:
+        wake_guard = getattr(deps, "homebrain_command_allowed", None)
+        if wake_guard is not None and not wake_guard():
+            return {"error": "Wait for a transcribed request after the wake phrase."}
         operation = kwargs.get("operation")
         if not isinstance(operation, str):
             return {"error": "Choose a HomeBrain operation."}
         try:
-            config = SecureConfigStore(CONFIG_PATH).load()
+            config = getattr(deps, "homebrain_config", None) or SecureConfigStore(CONFIG_PATH).load()
             if not config.device_token or not config.http_base_url.startswith("https://"):
                 return {"error": "Pair Reachy with an HTTPS HomeBrain server first."}
             url = f"{config.http_base_url}/api/reachy-mini/{config.device_id}/conversation"

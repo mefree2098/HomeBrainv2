@@ -1152,18 +1152,7 @@ class HomeBrainClient:
                         self.stats["errors"] += 1
                         await asyncio.sleep(0.01)
                         continue
-                    self._pre_roll.append(pcm)
-                    if self._audio_session is not None:
-                        await self._send_audio_chunk(pcm)
-                    elif (
-                        self.authenticated.is_set()
-                        and self._privacy["wakeWordEnabled"]
-                        and self.wake_word is not None
-                    ):
-                        detections = await asyncio.to_thread(self.wake_word.process_pcm, pcm)
-                        if detections:
-                            detection = detections[0]
-                            await self.notify_wake_word(detection.label, detection.confidence)
+                    await self._on_pcm(pcm)
                 if self._audio_session is not None and time.monotonic() >= self._audio_session.deadline:
                     await self._finish_audio_session()
                 if sample is None:
@@ -1177,6 +1166,20 @@ class HomeBrainClient:
             if self._audio_recording_active:
                 with contextlib.suppress(Exception):
                     await self._set_audio_recording(False)
+
+    async def _on_pcm(self, pcm: bytes) -> None:
+        self._pre_roll.append(pcm)
+        if self._audio_session is not None:
+            await self._send_audio_chunk(pcm)
+        elif (
+            self.authenticated.is_set()
+            and self._privacy["wakeWordEnabled"]
+            and self.wake_word is not None
+        ):
+            detections = await asyncio.to_thread(self.wake_word.process_pcm, pcm)
+            if detections:
+                detection = detections[0]
+                await self.notify_wake_word(detection.label, detection.confidence)
 
     async def _play_tts(
         self,
