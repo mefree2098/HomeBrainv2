@@ -178,7 +178,6 @@ class WakeConversationClient(HomeBrainClient):
         if self.interruption is not None:
             self.interruption.cancel()
             self.interruption = None
-            self.handler.playback_gain = 1.0
         self.following_audio.clear()
         self.transcription_buffer.clear()
         self.wake_command_audio.clear()
@@ -355,7 +354,6 @@ class WakeConversationClient(HomeBrainClient):
                 return False
             interruption = self.interruption.result()
             self.interruption = None
-            self.handler.playback_gain = 1.0
             following = self.following_audio.snapshot()
             self.following_audio.clear()
             if interruption is not None:
@@ -368,7 +366,7 @@ class WakeConversationClient(HomeBrainClient):
             pcm = following
         candidate = self.verifier.interruption_candidate(pcm, self.command_threshold)
         if candidate is not None:
-            self.handler.playback_gain = 0.25
+            # Keep playback steady while the local recognizer checks the candidate.
             replies = tuple(self.handler.playback_texts)
             self.interruption = asyncio.create_task(
                 asyncio.to_thread(
@@ -428,7 +426,8 @@ class WakeConversationClient(HomeBrainClient):
                 self.command_voice_frames = 0
 
     async def _transcribe_pcm(self, pcm: bytes) -> None:
-        if not self._accept_wake() or self.handler.reply_wake_word is None:
+        handler = self.handler
+        if not self._accept_wake() or handler.reply_wake_word is None or handler.command_ready:
             return
         if pcm and not self.capture_flushed and time.monotonic() > self.chime_done_at:
             self._measure_command_audio(pcm)
@@ -437,11 +436,11 @@ class WakeConversationClient(HomeBrainClient):
             buffered = self.transcription_buffer.snapshot()
             self.transcription_buffer.clear()
             for start in range(0, len(buffered), TRANSCRIPTION_FRAME_BYTES):
-                if not self._accept_wake() or self.handler.reply_wake_word is None:
+                if not self._accept_wake() or handler.reply_wake_word is None or handler.command_ready:
                     break
                 frame = buffered[start : start + TRANSCRIPTION_FRAME_BYTES]
-                self.handler.receiving_command = True
-                await self.handler.receive((SAMPLE_RATE, np.frombuffer(frame, dtype="<i2")))
+                handler.receiving_command = True
+                await handler.receive((SAMPLE_RATE, np.frombuffer(frame, dtype="<i2")))
 
 
 def conversation_client(robot, config_path: Path, instance_root: Path) -> partial[WakeConversationClient]:
