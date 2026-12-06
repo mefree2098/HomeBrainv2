@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "artifact": "reachy-homebrain-app",
   "appEntryPoint": "reachy-homebrain-app",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "protocol": {
     "name": "homebrain-reachy",
     "version": 1
   },
   "python": ">=3.11",
-  "reachyMiniSdk": ">=1.9,<2",
+  "reachyMiniSdk": "==1.15.1",
   "target": "reachy-mini-wireless-arm64",
   "installScript": "install.sh",
   "configExample": "config.example.json",
@@ -23,8 +23,8 @@
   ],
   "compatibility": {
     "launcherApi": 1,
-    "dependencyFingerprint": "20af8beb506f44acb8b1bd8948d7537178f787c9dc8f1a6ae6f0ab87bdd2f235",
-    "launcherFingerprint": "39b9d9f9dc0edb073a793991ec3db5b139e09784572699cae05023beb14944a3",
+    "dependencyFingerprint": "f2253775be361881a4397d54650bbda9efc791d7d084b4b6e5aeb6b261a89642",
+    "launcherFingerprint": "db958551c78e05c3c20417007d006a3bb1f7944d1fb99c477dea4fa775cf1cb7",
     "requiresManualReinstall": false
   },
   "sourceLayout": "src/reachy_homebrain"

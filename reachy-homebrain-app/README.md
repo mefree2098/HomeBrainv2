@@ -62,8 +62,7 @@ every operation except stop until a later physical OFF retry succeeds.
 
 Prerequisites:
 
-- Reachy Mini SDK/app runtime 1.9.x. Installation uses HomeBrain's commit-pinned security
-  backport of upstream PR #1326 so the shared app environment resolves Starlette 1.3.1 or newer.
+- The stock Reachy Mini SDK 1.15.1 in the official app environment.
 - The official shared app interpreter at `/venvs/apps_venv/bin/python3` (the default).
 - A reachable HTTPS HomeBrain URL and one temporary registration or claim credential.
 
@@ -200,7 +199,7 @@ clear space before unattended use.
 
 ## Troubleshooting
 
-- **App cannot start:** verify the SDK is 1.9.x, the official app environment exists, and
+- **App cannot start:** verify the stock SDK is 1.15.1, the official app environment exists, and
   `homebrain-reachy --check-config` succeeds.
 - **Authentication fails:** reissue onboarding in HomeBrain and rerun `install.sh` with the
   new one-time credential. Never place a device token on the command line.

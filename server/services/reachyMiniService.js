@@ -1133,6 +1133,7 @@ class ReachyMiniService {
       lastInteraction: device.lastInteraction || null,
       volume: device.volume,
       microphoneSensitivity: device.microphoneSensitivity,
+      supportedWakeWords: device.supportedWakeWords || [],
       unitId: reachy.unitId || null,
       protocolVersion: reachy.protocolVersion || REACHY_PROTOCOL_VERSION,
       genericDeviceId: reachy.genericDeviceId || null,
@@ -1473,6 +1474,19 @@ class ReachyMiniService {
 
   async updateSettings(deviceId, input) {
     const device = await this.getRobot(deviceId);
+    const supportedWakeWords = input?.supportedWakeWords;
+    if (supportedWakeWords !== undefined) {
+      if (!Array.isArray(supportedWakeWords) || !supportedWakeWords.length || supportedWakeWords.length > 8
+        || supportedWakeWords.some(phrase => (
+          typeof phrase !== 'string' || phrase.trim().length > 50 || !/^hey\s+\p{L}[\p{L}\p{M}' -]*$/iu.test(phrase.trim())
+        ))) {
+        throw createServiceError('Choose one to eight full wake phrases, such as Hey Anna.');
+      }
+      device.supportedWakeWords = [...new Map(supportedWakeWords.map(phrase => {
+        const label = phrase.trim().replace(/\s+/g, ' ');
+        return [label.toLowerCase(), label];
+      })).values()];
+    }
     const reachy = getReachySettings(device);
     const current = normalizeSafeSettings(reachy.safeSettings || {}, { mergeDefaults: true });
     const patch = normalizeSafeSettings(input, { mergeDefaults: false });
@@ -1522,18 +1536,25 @@ class ReachyMiniService {
     await this.upsertMirroredDevice(device, { online: this.isConnected(deviceId), state });
 
     if (this.isConnected(deviceId)) {
-      this.voiceWebSocket.sendMessage(String(deviceId), {
-        type: 'robot_config_update',
-        protocolVersion: REACHY_PROTOCOL_VERSION,
-        settings: safeSettings,
-        timestamp: new Date().toISOString()
-      });
+      if (supportedWakeWords !== undefined) {
+        await this.voiceWebSocket.pushConfigToDevice(String(deviceId));
+      } else {
+        this.voiceWebSocket.sendMessage(String(deviceId), {
+          type: 'robot_config_update',
+          protocolVersion: REACHY_PROTOCOL_VERSION,
+          settings: safeSettings,
+          timestamp: new Date().toISOString()
+        });
+      }
     }
     void eventStreamService.publishSafe({
       type: 'reachy.settings_updated',
       source: REACHY_DEVICE_SOURCE,
       category: 'robot',
-      payload: { deviceId: toId(device), changedKeys: Object.keys(patch) },
+      payload: {
+        deviceId: toId(device),
+        changedKeys: [...Object.keys(patch), ...(supportedWakeWords === undefined ? [] : ['supportedWakeWords'])]
+      },
       tags: ['reachy', 'configuration']
     });
     return device;
