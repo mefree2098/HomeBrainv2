@@ -12,11 +12,17 @@ from dataclasses import replace
 from typing import Any, ClassVar
 
 import numpy as np
+from websockets.exceptions import ConnectionClosed
 
 from .motion import MotionCancelled, MotionError
 from .perception import PerceptionError, TrackingCoordinator
 from .protocol import IdempotencyCache, ProtocolError, RobotCommand, utc_timestamp
 from .sdk_compat import create_head_pose
+
+try:
+    from reachy_mini.io.protocol import SetSpeechOffsetsCmd
+except ImportError:  # SDK-free tests
+    SetSpeechOffsetsCmd = None
 
 
 class RobotCommandError(RuntimeError):
@@ -165,6 +171,7 @@ class RobotController:
         self._cancel_lock = threading.Lock()
         self._cancel_epoch = 0
         self._motion_revision = 0
+        self._conversation_head_token: tuple[int, int] | None = None
         self.motor_mode = "unknown"
         self.sleeping = False
         self.face_tracking = False
@@ -193,10 +200,13 @@ class RobotController:
             applied[field] = volume
         idle = settings.get("idleMotionEnabled")
         if isinstance(idle, bool) and idle != self.idle_motion_enabled:
-            method = getattr(self.robot, "enable_wobbling" if idle else "disable_wobbling", None)
-            if callable(method):
-                method()
-            self.idle_motion_enabled = idle
+            with self._cancel_lock:
+                if not idle:
+                    self._clear_conversation_head()
+                method = getattr(self.robot, "enable_wobbling" if idle else "disable_wobbling", None)
+                if callable(method):
+                    method()
+                self.idle_motion_enabled = idle
             applied["idleMotionEnabled"] = idle
         emotion = settings.get("defaultEmotion")
         if isinstance(emotion, str) and emotion.strip().lower() in self.EMOTIONS:
@@ -450,7 +460,9 @@ class RobotController:
         }
         is_motion = command.action in self.MOTION_ACTIONS
         if is_motion:
-            self._motion_revision += 1
+            with self._cancel_lock:
+                self._motion_revision += 1
+                self._clear_conversation_head()
             self.active_motion = command.action
             if motion_token is None and self.motion is not None:
                 admit = getattr(self.motion, "admit", None)
@@ -558,7 +570,7 @@ class RobotController:
     def _conversation_motion_enabled(self) -> bool:
         return self.idle_motion_enabled and not self.sleeping and self._reported_motor_mode() == "enabled"
 
-    def begin_conversation_motion(self) -> tuple[tuple[int, int], np.ndarray, np.ndarray | None] | None:
+    def begin_conversation_motion(self) -> tuple[tuple[int, int], np.ndarray] | None:
         if not self._lock.acquire(blocking=False):
             return None
         try:
@@ -568,23 +580,18 @@ class RobotController:
                 pose = np.asarray(self.robot.get_present_antenna_joint_positions(), dtype=np.float64)
                 if pose.shape != (2,) or not np.isfinite(pose).all():
                     return None
-                head = None
-                if not self.tracking.active:
-                    with suppress(
-                        AttributeError, AssertionError, OSError, RuntimeError, TypeError, ValueError,
-                    ):
-                        current = np.asarray(self.robot.get_current_head_pose(), dtype=np.float64)
-                        if current.shape == (4, 4) and np.isfinite(current).all():
-                            head = current
                 token = (self._cancel_epoch, self._motion_revision)
-                return token, np.clip(pose, -math.pi / 2, math.pi / 2), head
+                return token, np.clip(pose, -math.pi / 2, math.pi / 2)
         except (AttributeError, AssertionError, OSError, RuntimeError, TypeError, ValueError):
             return None
         finally:
             self._lock.release()
 
     def set_conversation_motion(
-        self, token: tuple[int, int], angles: np.ndarray, head: np.ndarray | None = None
+        self,
+        token: tuple[int, int],
+        antennas: np.ndarray | None,
+        head_offset: tuple[float, float] | None = None,
     ) -> bool:
         if not self._lock.acquire(blocking=False):
             return False
@@ -593,15 +600,34 @@ class RobotController:
                 current_token = (self._cancel_epoch, self._motion_revision)
                 if token != current_token or not self._conversation_motion_enabled():
                     return False
-                if head is not None and not self.tracking.active:
-                    self.robot.set_target(head=head, antennas=angles.tolist())
-                else:
-                    self.robot.set_target_antenna_joint_positions(angles.tolist())
+                if head_offset is not None and SetSpeechOffsetsCmd is not None:
+                    # Reachy applies these offsets after face tracking. Release them during speech.
+                    roll, pitch = head_offset
+                    self.robot.client.send_command(SetSpeechOffsetsCmd(offsets=[0, 0, 0, roll, pitch, 0]))
+                    self._conversation_head_token = token
+                elif self._conversation_head_token == token:
+                    self._clear_conversation_head()
+                if antennas is not None:
+                    self.robot.set_target_antenna_joint_positions(antennas.tolist())
                 return True
-        except (AttributeError, OSError, RuntimeError):
+        except (AttributeError, ConnectionClosed, OSError, RuntimeError):
             return False
         finally:
             self._lock.release()
+
+    def _clear_conversation_head(self) -> None:
+        # Called under the cancellation lock to prevent stale offsets from replacing the reset.
+        if self._conversation_head_token is not None and SetSpeechOffsetsCmd is not None:
+            with suppress(AttributeError, ConnectionClosed, OSError, RuntimeError):
+                self.robot.client.send_command(SetSpeechOffsetsCmd(offsets=[0.0] * 6))
+                self._conversation_head_token = None
+
+    def end_conversation_motion(self, token: tuple[int, int]) -> None:
+        with self._cancel_lock:
+            if token == (self._cancel_epoch, self._motion_revision):
+                self._motion_revision += 1
+            if self._conversation_head_token == token:
+                self._clear_conversation_head()
 
     def _stop(self, _parameters: Mapping[str, Any]) -> dict[str, Any]:
         motion_result: dict[str, Any] = {"cancelled": False, "uuid": None}
@@ -619,6 +645,8 @@ class RobotController:
     def _stop_local_outputs(self) -> None:
         """Stop SDK-uploaded moves and audio without invalidating daemon admission."""
 
+        with self._cancel_lock:
+            self._clear_conversation_head()
         errors: list[Exception] = []
         cancel = getattr(self.robot, "cancel_move", None)
         if callable(cancel):
