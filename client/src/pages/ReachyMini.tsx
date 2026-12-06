@@ -41,6 +41,7 @@ import {
   commandReachyMini,
   createReachyMiniDevice,
   deleteReachyMiniDevice,
+  discoverReachyMiniLanAddress,
   getReachyMiniBootstrap,
   getReachyMiniCapabilities,
   getReachyMiniDevice,
@@ -930,6 +931,24 @@ export default function ReachyMini() {
     }
   }
 
+  const discoverLanAddress = async () => {
+    if (!actualSelectedId) return
+    setCompanionAction("lan")
+    try {
+      await discoverReachyMiniLanAddress(actualSelectedId)
+      await loadCompanionStatus()
+      toast({ title: "Reachy LAN address verified" })
+    } catch (error) {
+      toast({
+        title: "Could not verify Reachy’s LAN address",
+        description: error instanceof Error ? error.message : "HomeBrain could not reach the paired robot.",
+        variant: "destructive"
+      })
+    } finally {
+      setCompanionAction("")
+    }
+  }
+
   if (loading) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
@@ -1101,6 +1120,18 @@ export default function ReachyMini() {
                         {selectedCompanionStatus.error || selectedCompanionStatus.unavailableReason}
                       </p>
                     ) : null}
+                    {selectedCompanionStatus.lanAddress ? (
+                      <p className="mt-1 text-xs text-muted-foreground">LAN {selectedCompanionStatus.lanAddress}</p>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="link"
+                      className="mt-1 h-auto p-0"
+                      disabled={Boolean(companionAction) || companionUpdateInProgress}
+                      onClick={() => void discoverLanAddress()}
+                    >
+                      {companionAction === "lan" ? "Looking on the LAN…" : "Find on LAN"}
+                    </Button>
                   </div>
                 </div>
               ) : null}

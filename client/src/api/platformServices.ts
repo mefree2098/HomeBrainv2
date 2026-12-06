@@ -12,6 +12,7 @@ export interface PlatformRemoteDeviceStatus {
   name?: string;
   room?: string;
   online?: boolean;
+  lanAddress?: string | null;
   installedVersion?: string | null;
   installedAggregateSha256?: string | null;
   latestVersion?: string | null;

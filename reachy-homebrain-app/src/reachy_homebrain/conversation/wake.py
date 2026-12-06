@@ -1,7 +1,9 @@
 """Confirm a wake-word candidate from the local microphone before sharing audio."""
 
 import json
+import re
 from collections import deque
+from difflib import SequenceMatcher
 from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
@@ -22,6 +24,8 @@ MAX_SILENCE_WAIT_BYTES = PCM_BYTES_PER_SECOND
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
 MIN_STOP_WORD_CONFIDENCE = 0.80
+INTERRUPTION_HEAD_BYTES = int(1.05 * PCM_BYTES_PER_SECOND)
+MIN_INTERRUPTION_VOICE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
 COMMAND_PRE_ROLL_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
 TRAINED_WAKE_LOOKBACK_SECONDS = 1.2
 MAX_WAKE_WORD_GAP_SECONDS = 0.40
@@ -36,6 +40,23 @@ SIMILAR_PHRASES = (
 def spoken_stop_command(text: str) -> bool:
     phrase = " ".join(text.casefold().translate(str.maketrans(",.!?", "    ")).split())
     return phrase.removeprefix("please ").removesuffix(" please") in {"stop listening", "shut up"}
+
+
+def matches_playback(words: list[str], replies: tuple[str, ...]) -> bool:
+    similarity = 0.72 if len(words) >= 4 else 0.80
+    for reply in replies:
+        spoken = re.findall(r"[a-z0-9]+", reply.casefold())
+        for length in range(max(1, len(words) - 1), len(words) + 2):
+            for start in range(len(spoken) - length + 1):
+                heard = spoken[start : start + length]
+                if SequenceMatcher(None, words, heard, autojunk=False).ratio() >= similarity:
+                    return True
+    return False
+
+
+class Interruption(NamedTuple):
+    audio: bytes
+    stop: bool
 
 
 class WakeCheck(NamedTuple):
@@ -138,21 +159,32 @@ class WakeVerifier:
         self.wait_for_silence = continuing_speech
         return WakeCandidate(phrases, audio, trained) if phrases else None
 
-    def stop_candidate(self, pcm: bytes, threshold: float) -> bytes | None:
+    def interruption_candidate(self, pcm: bytes, threshold: float) -> bytes | None:
         self.history.append(pcm)
-        if not self._voice_window_ready(pcm, threshold):
+        segment_ready = self._voice_window_ready(pcm, threshold)
+        enough_speech = not self.wait_for_silence and self.voiced_bytes >= MIN_INTERRUPTION_VOICE_BYTES
+        if not segment_ready and not (enough_speech and self.segment_bytes >= INTERRUPTION_HEAD_BYTES):
             return None
         paused = self.silence_bytes >= SILENCE_BYTES
-        audio = self.history.snapshot() if paused else None
+        audio = self.history.snapshot()
         self.reset()
         self.wait_for_silence = not paused
         return audio
 
-    def confirm_stop(self, pcm: bytes) -> bool:
+    def confirm_interruption(self, pcm: bytes, replies: tuple[str, ...]) -> Interruption | None:
         words = self._recognize(pcm)
-        return spoken_stop_command(" ".join(word["word"] for word in words)) and all(
+        if not words or sum(word["conf"] >= MIN_WORD_CONFIDENCE for word in words) * 3 < len(words) * 2:
+            return None
+        transcript = " ".join(word["word"] for word in words)
+        if matches_playback(re.findall(r"[a-z0-9]+", transcript), replies):
+            return None
+        stop = spoken_stop_command(transcript) and all(
             word["conf"] >= MIN_STOP_WORD_CONFIDENCE for word in words
         )
+        if not stop and len(words) == 1 and transcript not in {"why", "when", "where", "how", "what", "who"}:
+            return None
+        start = round(words[0]["start"] * SAMPLE_RATE) * 2
+        return Interruption(pcm[max(0, start - COMMAND_PRE_ROLL_BYTES):], stop)
 
     def _recognize(self, pcm: bytes, grammar: list[str] | None = None) -> list[dict]:
         args = (self.model, SAMPLE_RATE)

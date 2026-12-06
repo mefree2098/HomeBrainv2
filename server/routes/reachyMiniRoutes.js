@@ -69,9 +69,8 @@ const conversationRateLimit = rateLimit({
   legacyHeaders: false,
   message: { success: false, message: 'Too many Reachy Conversation tool requests.' }
 });
-// A runtime release currently contains 18 files. This bounded IP-wide budget
-// permits over 60 complete 19-request updates per minute for fleets behind one
-// NAT, without attacker-controlled key cardinality or any shared stop quota.
+// This bounded IP-wide budget covers fleets downloading whole runtime releases
+// behind one NAT without using their identity or the robot stop quota.
 const deviceArtifactRateLimit = rateLimit({
   windowMs: 60 * 1000,
   max: 1200,
@@ -818,6 +817,15 @@ async function companionStatusForDevice(req, res) {
   }
 }
 router.get('/:deviceId/companion/status', readRateLimit, admin, companionStatusForDevice);
+
+router.post('/:deviceId/companion/lan-discovery', onboardingRateLimit, admin, async (req, res) => {
+  try {
+    const companion = await reachyMiniService.discoverCompanionLanAddress(req.params.deviceId);
+    return res.json({ success: true, companion });
+  } catch (error) {
+    return sendError(res, error, 'Failed to verify the Reachy LAN address');
+  }
+});
 
 async function checkCompanion(req, res) {
   try {
