@@ -517,11 +517,11 @@ export async function getReachyMiniDevice(id: string): Promise<ReachyMiniDeviceR
   }
 }
 
-export async function saveReachyMiniLanAddress(id: string, address: string): Promise<void> {
+export async function discoverReachyMiniLanAddress(id: string): Promise<void> {
   try {
-    await api.put(`/api/reachy-mini/${encodeURIComponent(id)}/companion/lan-address`, { address })
+    await api.post(`/api/reachy-mini/${encodeURIComponent(id)}/companion/lan-discovery`)
   } catch (error) {
-    throw apiError(error, "Unable to verify the Reachy Mini LAN address")
+    throw apiError(error, "Unable to find the paired Reachy Mini on the LAN")
   }
 }
 

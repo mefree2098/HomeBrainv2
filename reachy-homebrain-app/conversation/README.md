@@ -18,7 +18,7 @@ Say a wake phrase and pause for the ready chime, or continue directly into a req
 
 Ask another question while the robot is speaking to cut off the current reply and keep the active voice. Say “stop listening” or “shut up” to end the conversation, including during a reply. A fresh wake phrase starts the next turn.
 
-Set the robot’s LAN address on the HomeBrain Reachy Mini page to enable managed updates. HomeBrain verifies the address against the robot’s paired hardware ID and restarts the active HomeBrain app through Reachy’s app manager.
+Use **Find on LAN** on the HomeBrain Reachy Mini page to enable managed updates. On a Linux HomeBrain host, Avahi discovers the stock Reachy service. HomeBrain matches the advertised hardware ID to the pairing and verifies the daemon’s identity before restarting the active HomeBrain app.
 
 For general questions, enter a local model server IP address and optional port, enter a PIN or API key if that server requires one, and discover its models. Select a model and save the personality prompt. HomeBrain sends general questions and that prompt to the selected server. With an empty model configuration, the HomeBrain personality uses the stock Conversation service for general answers.
 

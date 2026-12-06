@@ -818,9 +818,9 @@ async function companionStatusForDevice(req, res) {
 }
 router.get('/:deviceId/companion/status', readRateLimit, admin, companionStatusForDevice);
 
-router.put('/:deviceId/companion/lan-address', onboardingRateLimit, admin, async (req, res) => {
+router.post('/:deviceId/companion/lan-discovery', onboardingRateLimit, admin, async (req, res) => {
   try {
-    const companion = await reachyMiniService.setCompanionLanAddress(req.params.deviceId, req.body?.address);
+    const companion = await reachyMiniService.discoverCompanionLanAddress(req.params.deviceId);
     return res.json({ success: true, companion });
   } catch (error) {
     return sendError(res, error, 'Failed to verify the Reachy LAN address');

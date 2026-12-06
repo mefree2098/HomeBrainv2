@@ -1,7 +1,9 @@
 const crypto = require('node:crypto');
 const mongoose = require('mongoose');
 const axios = require('axios');
+const { execFile } = require('node:child_process');
 const net = require('node:net');
+const { promisify } = require('node:util');
 const VoiceDevice = require('../models/VoiceDevice');
 const Device = require('../models/Device');
 const deviceUpdateEmitter = require('./deviceUpdateEmitter');
@@ -29,6 +31,7 @@ const REACHY_CONVERSATION_APP_NAME = 'homebrain_realtime_conversation';
 const managedAppNames = new Set([REACHY_APP_NAME, REACHY_CONVERSATION_APP_NAME]);
 const appUpdateStates = ['staging', 'staged', 'updating'];
 const REACHY_DAEMON_PORT = 8000;
+const browseLan = promisify(execFile);
 const MAX_MOTION_DURATION_MS = 5_000;
 const MIN_MOTION_DURATION_MS = 100;
 const MIN_MOVE_DURATION_MS = 300;
@@ -2626,7 +2629,7 @@ class ReachyMiniService {
       : !this.isConnected(deviceId)
         ? 'Reachy companion is offline.'
       : !companionAddress(reachy)
-          ? 'Set the robot’s LAN address to enable HomeBrain app updates.'
+          ? 'Find the paired robot on the LAN to enable HomeBrain app updates.'
           : null;
     return {
       deviceId: String(deviceId),
@@ -2670,17 +2673,47 @@ class ReachyMiniService {
     };
   }
 
-  async setCompanionLanAddress(deviceId, value) {
-    const address = trimString(value, 100).replace(/^::ffff:/i, '');
-    if (!isPrivateReachyAddress(address) || address.includes('%')) {
-      throw createServiceError('Enter a private LAN IP address for the Reachy Mini.', 400, 'REACHY_DAEMON_ADDRESS_REJECTED');
+  async discoverLanDaemons(unitId) {
+    let stdout;
+    try {
+      ({ stdout } = await browseLan('avahi-browse', ['-rtp', '_reachy-mini._tcp'], {
+        timeout: 4_000,
+        maxBuffer: 64 * 1024
+      }));
+    } catch {
+      throw createServiceError('Reachy LAN discovery is unavailable on this HomeBrain host.', 503,
+        'REACHY_LAN_DISCOVERY_UNAVAILABLE');
     }
+    const addresses = new Set();
+    for (const line of stdout.split('\n')) {
+      const [event, , , , type, domain, , address, port, ...txt] = line.split(';');
+      if (event !== '=' || type !== '_reachy-mini._tcp' || domain !== 'local' || port !== String(REACHY_DAEMON_PORT)) {
+        continue;
+      }
+      const announcedId = txt.join(';').match(/(?:^|\s)"unit_id=([a-f0-9]{16})"(?=\s|$)/)?.[1];
+      if (announcedId === unitId && isPrivateReachyAddress(address) && !address.includes('%')) {
+        addresses.add(address);
+      }
+    }
+    return [...addresses].slice(0, 8);
+  }
+
+  async discoverCompanionLanAddress(deviceId) {
     const device = await this.getRobot(deviceId);
     const unitId = normalizeUnitId(getReachySettings(device).unitId, { required: true });
     if (device.settings?.registered !== true) {
       throw createServiceError('Complete Reachy pairing before setting its LAN address.', 409, 'REACHY_NOT_ACTIVATED');
     }
-    await this.verifyDaemonIdentity(device, address);
+    const candidates = await this.discoverLanDaemons(unitId);
+    const checks = await Promise.allSettled(candidates.map(async (address) => {
+      await this.verifyDaemonIdentity(device, address, AbortSignal.timeout(2_000));
+      return address;
+    }));
+    const address = checks.find(check => check.status === 'fulfilled')?.value;
+    if (!address) {
+      throw createServiceError('HomeBrain could not find this paired Reachy on the LAN.', 409,
+        'REACHY_LAN_DEVICE_NOT_FOUND');
+    }
     const saved = await VoiceDevice.updateOne({
       _id: device._id,
       'settings.registered': true,

@@ -41,6 +41,7 @@ import {
   commandReachyMini,
   createReachyMiniDevice,
   deleteReachyMiniDevice,
+  discoverReachyMiniLanAddress,
   getReachyMiniBootstrap,
   getReachyMiniCapabilities,
   getReachyMiniDevice,
@@ -50,7 +51,6 @@ import {
   REACHY_COMPANION_SERVICE_ID,
   reissueReachyMiniCredentials,
   reachyMiniSupportsAction,
-  saveReachyMiniLanAddress,
   speakThroughReachyMini,
   stopReachyMini,
   updateReachyMiniSettings,
@@ -535,7 +535,6 @@ export default function ReachyMini() {
   const [companionLoading, setCompanionLoading] = useState(true)
   const [companionAction, setCompanionAction] = useState("")
   const [companionUnavailableReason, setCompanionUnavailableReason] = useState("")
-  const [lanAddressEdit, setLanAddressEdit] = useState<{ deviceId: string; address: string } | null>(null)
   const [snapshotPreview, setSnapshotPreview] = useState<{
     url: string
     capturedAt: string | null
@@ -576,7 +575,6 @@ export default function ReachyMini() {
   const robotControlsBlocked = controlsBusy || Boolean(privacyFault)
   const companionUpdateInProgress = companionService?.lastUpdateStatus === "in_progress"
   const selectedCompanionStatus = companionService?.devices?.find((device) => device.deviceId === actualSelectedId) || null
-  const editingLanAddress = lanAddressEdit?.deviceId === actualSelectedId ? lanAddressEdit : null
   const companionRequiresReinstall = selectedCompanionStatus?.manualReinstallRequired === true
   const companionUpdateBlocked = Boolean(
     selectedCompanionStatus?.manualReinstallRequired
@@ -933,12 +931,11 @@ export default function ReachyMini() {
     }
   }
 
-  const saveLanAddress = async () => {
-    if (!editingLanAddress?.address.trim()) return
+  const discoverLanAddress = async () => {
+    if (!actualSelectedId) return
     setCompanionAction("lan")
     try {
-      await saveReachyMiniLanAddress(editingLanAddress.deviceId, editingLanAddress.address.trim())
-      setLanAddressEdit(null)
+      await discoverReachyMiniLanAddress(actualSelectedId)
       await loadCompanionStatus()
       toast({ title: "Reachy LAN address verified" })
     } catch (error) {
@@ -1123,42 +1120,18 @@ export default function ReachyMini() {
                         {selectedCompanionStatus.error || selectedCompanionStatus.unavailableReason}
                       </p>
                     ) : null}
-                    {editingLanAddress ? (
-                      <form
-                        className="mt-3 space-y-2"
-                        onSubmit={(event) => {
-                          event.preventDefault()
-                          void saveLanAddress()
-                        }}
-                      >
-                        <Label htmlFor="reachy-companion-lan">Robot LAN address</Label>
-                        <Input
-                          id="reachy-companion-lan"
-                          value={editingLanAddress.address}
-                          autoComplete="off"
-                          spellCheck={false}
-                          onChange={(event) => setLanAddressEdit({ ...editingLanAddress, address: event.target.value })}
-                        />
-                        <div className="flex flex-wrap gap-2">
-                          <Button size="sm" type="submit" disabled={Boolean(companionAction) || !editingLanAddress.address.trim()}>
-                            Verify and save
-                          </Button>
-                          <Button size="sm" type="button" variant="ghost" onClick={() => setLanAddressEdit(null)}>
-                            Cancel
-                          </Button>
-                        </div>
-                      </form>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="link"
-                        className="mt-1 h-auto p-0"
-                        disabled={Boolean(companionAction) || companionUpdateInProgress}
-                        onClick={() => setLanAddressEdit({ deviceId: actualSelectedId, address: selectedCompanionStatus.lanAddress || "" })}
-                      >
-                        {selectedCompanionStatus.lanAddress ? `LAN ${selectedCompanionStatus.lanAddress}` : "Set LAN address"}
-                      </Button>
-                    )}
+                    {selectedCompanionStatus.lanAddress ? (
+                      <p className="mt-1 text-xs text-muted-foreground">LAN {selectedCompanionStatus.lanAddress}</p>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="link"
+                      className="mt-1 h-auto p-0"
+                      disabled={Boolean(companionAction) || companionUpdateInProgress}
+                      onClick={() => void discoverLanAddress()}
+                    >
+                      {companionAction === "lan" ? "Looking on the LAN…" : "Find on LAN"}
+                    </Button>
                   </div>
                 </div>
               ) : null}

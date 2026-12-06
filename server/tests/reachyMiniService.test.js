@@ -1029,11 +1029,15 @@ test('daemon state machine refuses to stop another active Reachy app', async () 
   assert.deepEqual(calls, [{ method: 'GET', endpoint: '/api/apps/current-app-status' }]);
 });
 
-test('the saved LAN address must match the pairing before any app command', async (t) => {
+test('a discovered LAN address must match the pairing before any app command', async (t) => {
   const { service, device } = connectedService();
   const reachy = device.settings.reachy;
   reachy.unitId = '0123456789abcdef';
   delete reachy.daemonAddress;
+  service.discoverLanDaemons = async (unitId) => {
+    assert.equal(unitId, reachy.unitId);
+    return ['192.168.1.88'];
+  };
   let hardwareId = 'fedcba9876543210';
   const requests = [];
   service.requestLanDaemon = async (address, method, endpoint) => {
@@ -1046,17 +1050,13 @@ test('the saved LAN address must match the pairing before any app command', asyn
     return { matchedCount: 1 };
   });
 
-  await assert.rejects(service.setCompanionLanAddress(DEVICE_ID, '203.0.113.8'), {
-    code: 'REACHY_DAEMON_ADDRESS_REJECTED'
-  });
-  assert.equal(requests.length, 0);
-  await assert.rejects(service.setCompanionLanAddress(DEVICE_ID, '192.168.1.88'), {
-    code: 'REACHY_DAEMON_IDENTITY_MISMATCH'
+  await assert.rejects(service.discoverCompanionLanAddress(DEVICE_ID), {
+    code: 'REACHY_LAN_DEVICE_NOT_FOUND'
   });
   assert.equal(save.mock.callCount(), 0);
 
   hardwareId = reachy.unitId;
-  const status = await service.setCompanionLanAddress(DEVICE_ID, '192.168.1.88');
+  const status = await service.discoverCompanionLanAddress(DEVICE_ID);
   assert.equal(status.lanAddress, '192.168.1.88');
   assert.equal(status.unavailableReason, null);
 
