@@ -30,7 +30,7 @@ MAX_INTERRUPTION_THRESHOLD = 0.012
 INTERRUPTION_HEAD_BYTES = int(0.75 * PCM_BYTES_PER_SECOND)
 MAX_INTERRUPTION_BYTES = int(2.2 * PCM_BYTES_PER_SECOND)
 MIN_INTERRUPTION_VOICE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
-INTERRUPTION_RECHECK_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
+INTERRUPTION_RECHECK_BYTES = int(0.45 * PCM_BYTES_PER_SECOND)
 WAKE_PROBE_BYTES = int(0.70 * PCM_BYTES_PER_SECOND)
 WAKE_FINAL_WORD_MARGIN_SECONDS = 0.12
 COMMAND_PRE_ROLL_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
@@ -254,7 +254,7 @@ class WakeVerifier:
         confidence = [word["conf"] for word in command if word["word"] in STOP_WORDS]
         if (
             min(confidence) < MIN_FOCUSED_STOP_WORD_CONFIDENCE
-            or sum(confidence) / len(confidence) < MIN_STOP_WORD_CONFIDENCE
+            or sum(confidence) / len(confidence) < MIN_WORD_CONFIDENCE
         ):
             return False
         if any(

@@ -80,8 +80,8 @@ def test_completed_stop_is_recognized_whilst_background_audio_keeps_vad_open():
     verifier = WakeVerifier.__new__(WakeVerifier)
     words = [
         {"word": "[unk]", "conf": 0.91, "start": 0.0, "end": 0.18},
-        {"word": "stop", "conf": 0.78, "start": 0.2, "end": 0.38},
-        {"word": "talking", "conf": 0.97, "start": 0.4, "end": 0.68},
+        {"word": "stop", "conf": 0.77, "start": 0.2, "end": 0.38},
+        {"word": "talking", "conf": 0.77, "start": 0.4, "end": 0.68},
         {"word": "[unk]", "conf": 0.71, "start": 0.71, "end": 0.91},
     ]
     verifier._recognize = lambda _pcm, _grammar: words
