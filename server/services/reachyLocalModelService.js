@@ -7,6 +7,7 @@ const { researchAnswer } = require('./omlxResearch');
 const native = require('./omlxSettings');
 const settingsService = require('./settingsService');
 const weatherService = require('./weatherService');
+const homeData = require('./reachyHomeData');
 
 const protocols = {
   ollama: { models: '/api/tags', chat: '/api/chat' },
@@ -36,8 +37,9 @@ function voiceWords(question) {
 
 async function homeVoiceContext(question, settings, options) {
   const previousQuestion = options.history?.findLast(message => message.role === 'user')?.content;
-  const homeWeather = isHomeForecast(question)
-    || (forecastFollowUp.test(voiceWords(question)) && isHomeForecast(previousQuestion));
+  const indoorClimate = await homeData.indoorContext(question, previousQuestion);
+  const homeWeather = !indoorClimate && (isHomeForecast(question)
+    || (forecastFollowUp.test(voiceWords(question)) && isHomeForecast(previousQuestion)));
   const [savedTimeZone, forecast] = await Promise.all([
     settingsService.getSetting('timezone').catch(() => undefined),
     homeWeather ? weatherService.fetchHomeVoiceWeather().catch(() => null) : undefined
@@ -53,10 +55,12 @@ async function homeVoiceContext(question, settings, options) {
   }
   return {
     homeWeather,
+    indoorClimate: Boolean(indoorClimate),
     instructions: [
       'Use the robot’s saved HomeBrain home as the default for “here” and “at home.” ' +
         'Use a place explicitly named by the user for that question.',
       'The current time at the HomeBrain home is ' + clock.format(new Date()) + ' (' + timeZone + ').',
+      indoorClimate && (homeData.indoorInstructions + ' ' + JSON.stringify(indoorClimate)),
       homeWeather && (forecast
         ? 'This is the current HomeBrain forecast for the saved home. Use these figures for the requested time ' +
           'and use the timestamps to distinguish today from tomorrow. Say when a requested fact is missing. ' +

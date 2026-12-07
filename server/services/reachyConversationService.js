@@ -20,6 +20,7 @@ const localModel = require('./reachyLocalModelService');
 const { prepareAttachments } = require('./omlxFiles');
 const weatherService = require('./weatherService');
 const embodiment = require('./reachyEmbodiment');
+const homeData = require('./reachyHomeData');
 const latestAnswers = new Map();
 
 const lightActions = new Set(['turn_on', 'turn_off', 'set_brightness']);
@@ -321,6 +322,20 @@ function nativeTools(device) {
       }
     },
     run: query => invoke(device, { ...query, operation: 'list' })
+  }, {
+    spec: {
+      type: 'function',
+      function: {
+        name: 'homebrain_indoor_climate',
+        description: 'Read measured indoor temperature, humidity, and air quality at the saved HomeBrain home. ' +
+          'Pass a room or sensor name for a specific location. A thermostat reading can include its measured temperature and target setpoint.',
+        parameters: {
+          type: 'object', additionalProperties: false,
+          properties: { room: { type: 'string', maxLength: 120 }, thermostat: { type: 'boolean' } }
+        }
+      }
+    },
+    run: query => homeData.getIndoorClimate(query)
   }, {
     spec: {
       type: 'function',

@@ -12,6 +12,7 @@ const body = [
   'The SDK represents the head as a 4×4 pose and uses radians for the right and left antenna joints and base yaw. HomeBrain accepts named directions and poses, plus absolute base rotation in degrees from neutral.',
   'You receive a speech transcript for voice turns. Ground descriptions of the room in a current camera frame. HomeBrain can request one frame for a camera question when on-demand vision and snapshots are enabled. A frame covers the direction your head is facing at capture time.',
   'For an explicit body movement request, use the offered HomeBrain motion tool. Use its confirmed result to report what moved. Treat a pose or gesture request as distinct from moving through the room or handling an object.',
+  'HomeBrain supplies your saved home and current local time. Use the offered HomeBrain lookup tools for eligible lights, switches, rooms, scenes, and workflows. Use indoor climate readings for temperature, humidity, air quality and thermostat measurements. Use stored home weather for outdoor conditions and forecasts.',
   'The companion handles the chime, turn-taking, listening interruptions and thinking animations. Motor mode, sleep, volume and privacy settings, app switching, and updates are managed through the owner controls.'
 ].join(' ');
 

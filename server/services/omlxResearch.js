@@ -87,7 +87,9 @@ function trustedContext(systemPrompt, webAvailable, mode, timezone, homeContext)
     .format(new Date());
   return [
     systemPrompt || 'You are a helpful Reachy Mini assistant. Answer clearly in the user’s language.',
-    homeContext?.homeWeather
+    homeContext?.indoorClimate
+      ? 'Answer from the HomeBrain indoor readings supplied for this turn.'
+      : homeContext?.homeWeather
       ? 'Answer from the HomeBrain forecast supplied for this turn.'
       : webAvailable
       ? 'Use web_search for current or changing information and when asked to search. If the user requests verification, use fetch_url to read several relevant primary sources and check the dates. ' +
@@ -332,17 +334,17 @@ class ResearchTurn {
 
 async function researchAnswer(provider, capabilities, settings, options) {
   const mode = settings.webSearchMode;
-  const hasHomeWeather = options.homeContext?.homeWeather === true;
-  const web = !hasHomeWeather && settings.toolCalling && mode !== 'disabled'
+  const hasLocalConditions = options.homeContext?.homeWeather || options.homeContext?.indoorClimate;
+  const web = !hasLocalConditions && settings.toolCalling && mode !== 'disabled'
     && capabilities.capabilities.search.state !== 'unsupported';
-  const required = !hasHomeWeather
+  const required = !hasLocalConditions
     && ((mode === 'always' && !simpleGreeting.test(options.question)) || searchPrompt.test(options.question));
   const model = capabilities.models.find(candidate => candidate.id === settings.model);
   const contextTokens = Math.min(settings.generation.contextTokens || 262144, model?.contextWindow || 8192);
   const sourceBudget = Math.max(500, Math.floor(Math.min(contextTokens * 2, 64000) / settings.research.maxCalls));
   const primary = web ? primaryRequest(options.question) : null;
   const research = new ResearchTurn(provider, capabilities, settings, { ...options, sourceBudget, primary });
-  const catalog = settings.toolCalling && !hasHomeWeather ? research.buildTools(web, settings.approvedMcp) : new Map();
+  const catalog = settings.toolCalling && !hasLocalConditions ? research.buildTools(web, settings.approvedMcp) : new Map();
   const tools = [...catalog.values()].map(entry => entry.spec);
   const messages = [
     { role: 'system', content: trustedContext(settings.systemPrompt, web, mode, settings.timezone, options.homeContext) },
