@@ -75,11 +75,14 @@ test('a camera question uses one authorized snapshot and the loaded vision model
   t.mock.method(localModel, 'nativeConnection', async () => ({
     provider: { chat },
     settings: { model: 'gemma-text', generation: { maxTokens: 1024, thinking: true } },
-    capabilities: { models: [
-      { id: 'gemma-text', chat: true, vision: false, loaded: true },
-      { id: 'unloaded-vision', chat: true, vision: true, loaded: false },
-      { id: 'gemma-vision', chat: true, vision: true, loaded: true }
-    ] }
+    capabilities: {
+      chatFields: ['chat_template_kwargs', 'thinking_budget'],
+      models: [
+        { id: 'gemma-text', chat: true, vision: false, loaded: true },
+        { id: 'unloaded-vision', chat: true, vision: true, loaded: false },
+        { id: 'gemma-vision', chat: true, vision: true, loaded: true, thinking: false }
+      ]
+    }
   }));
   const capture = t.mock.method(reachyMiniService, 'dispatchCommand', async (_device, _command, _params, options) => {
     assert.equal(options.authorizeExecution(), true);
@@ -105,7 +108,7 @@ test('a camera question uses one authorized snapshot and the loaded vision model
   assert.equal(messages[1].content[1].image_url.url, 'data:image/jpeg;base64,' + jpeg.toString('base64'));
   assert.equal(options.stream, undefined);
   assert.equal(modelSettings.model, 'gemma-vision');
-  assert.deepEqual(modelSettings.generation, { maxTokens: 256 });
+  assert.deepEqual(modelSettings.generation, { maxTokens: 512, thinking: true, thinkingBudget: 48 });
   assert.equal(device.settings.reachy.conversation.model, 'gemma-text');
 
   await conversation.invoke(device, { operation: 'ask', question: 'What can you see on this website?' });
