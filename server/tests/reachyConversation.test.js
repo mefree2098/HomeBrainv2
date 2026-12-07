@@ -92,6 +92,7 @@ test('a camera question uses one authorized snapshot and the loaded vision model
   const take = t.mock.method(snapshots, 'take', async () => ({ buffer: jpeg }));
   const remove = t.mock.method(snapshots, 'remove', async () => {});
   const textAnswer = t.mock.method(localModel, 'answerQuestion', async () => ({ modelConfigured: true, answer: 'Text answer.' }));
+  const event = t.mock.method(events, 'publishSafe', async () => {});
 
   const result = await conversation.invoke(device, { operation: 'ask', question: 'What can you see right now?' }, {
     wakeWord: 'Hey Anna'
@@ -111,8 +112,20 @@ test('a camera question uses one authorized snapshot and the loaded vision model
   assert.deepEqual(modelSettings.generation, { maxTokens: 512, thinking: true, thinkingBudget: 48 });
   assert.equal(device.settings.reachy.conversation.model, 'gemma-text');
 
-  await conversation.invoke(device, { operation: 'ask', question: 'What can you see on this website?' });
-  assert.equal(textAnswer.mock.callCount(), 1);
+  const textQuestions = [
+    'What can you see on this website?',
+    'Could you tell me what you are seeing on your screen?',
+    'Can you see that the lights are off?',
+    'Can you see if it will rain later?',
+    'What am I holding in my portfolio?'
+  ];
+  for (const question of textQuestions) {
+    await conversation.invoke(device, { operation: 'ask', question });
+  }
+  assert.equal(textAnswer.mock.callCount(), textQuestions.length);
+  assert.equal(capture.mock.callCount(), 1);
+  assert.equal(event.mock.calls[0].arguments[0].payload.answerMode, 'camera');
+  assert.equal(event.mock.calls[1].arguments[0].payload.answerMode, 'text');
 
   capture.mock.mockImplementationOnce(async () => {
     await snapshots.removeDevice(deviceId);
@@ -128,6 +141,22 @@ test('a camera question uses one authorized snapshot and the loaded vision model
   assert.match(disabled.answer, /needs on-demand vision/);
   assert.equal(capture.mock.callCount(), 2);
   assert.equal(chat.mock.callCount(), 1);
+
+  device.settings.reachy.safeSettings.visionMode = 'on_demand';
+  const cameraQuestions = [
+    'Can you tell me what you see right now?',
+    'What are you actually seeing?',
+    'Please tell me what you’re looking at.',
+    'Hey, Anna, what’s right in front of you?',
+    'Can you really see me sitting in front of you?',
+    'Look around the room and tell me what stands out.'
+  ];
+  for (const question of cameraQuestions) {
+    assert.deepEqual(await conversation.invoke(device, { operation: 'ask', question }, { wakeWord: 'Hey Anna' }),
+      result, question);
+  }
+  assert.equal(capture.mock.callCount(), 2 + cameraQuestions.length);
+  assert.equal(textAnswer.mock.callCount(), textQuestions.length);
 });
 
 test('the saved HomeBrain forecast grounds voice replies without a public web search', async (t) => {
