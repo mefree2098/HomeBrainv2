@@ -42,6 +42,10 @@ RESEARCH_REQUEST = re.compile(
 WEATHER_QUESTION = re.compile(
     r"^(?:what(?:'s| is)|how(?:'s| is)|tell me|give me|show me)\b.*\b(?:weather|forecast)\b"
 )
+CAMERA_QUESTION = re.compile(
+    r"\byou see\b|\byour camera\b|\b(?:your view|in front of you|"
+    r"fingers am i holding up|colou?r is my shirt)\b"
+)
 FOLLOW_UP_QUESTION = re.compile(r"^(?:and )?(?:who|what|when|where|why|which|how)\b")
 
 
@@ -324,6 +328,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
                 light is not None
                 or RESEARCH_REQUEST.search(normalized)
                 or WEATHER_QUESTION.search(normalized)
+                or CAMERA_QUESTION.search(normalized)
                 or (self.is_follow_up and FOLLOW_UP_QUESTION.search(normalized))
             ):
                 super()._emit_transcript(role, text, final)

@@ -718,7 +718,11 @@ router.post('/:deviceId/conversation/ask', conversationRateLimit, async (req, re
       const result = await reachyConversationService.invoke(device, {
         operation: 'ask', question: req.body?.question
       }, { ...options, wakeWord: req.body?.wakeWord });
-      return { modelConfigured: result.modelConfigured, answer: result.answer };
+      return {
+        modelConfigured: result.modelConfigured,
+        answer: result.answer,
+        ...(result.vision ? { vision: result.vision } : {})
+      };
     }, 'Could not answer this Reachy question.');
   } catch (error) {
     return sendError(res, error, 'Could not authenticate this Reachy.');

@@ -17,6 +17,8 @@ const elevenLabs = require('../services/elevenLabsService');
 const settingsService = require('../services/settingsService');
 const weatherService = require('../services/weatherService');
 const omlxSettings = require('../services/omlxSettings');
+const reachyMiniService = require('../services/reachyMiniService');
+const snapshots = require('../services/reachySnapshotService');
 
 test('real-time speech uses the active voice for an enrolled full wake phrase', async (t) => {
   const device = {
@@ -55,6 +57,73 @@ test('voice follow-ups carry recent context for the same robot, model, and wake 
     { role: 'user', content: 'Quartz' }, { role: 'assistant', content: 'About Quartz' }
   ]);
   assert.deepEqual(answer.mock.calls[2].arguments[2].history, []);
+});
+
+test('a camera question uses one authorized snapshot and the loaded vision model', async (t) => {
+  const deviceId = 'camera-conversation-fixture';
+  const device = {
+    _id: deviceId,
+    supportedWakeWords: ['Hey Anna'],
+    settings: { reachy: {
+      conversation: { enabled: true, provider: 'omlx', model: 'gemma-text', systemPrompt: 'Be warm.' },
+      safeSettings: { cameraEnabled: true, snapshotEnabled: true, visionMode: 'on_demand' }
+    } }
+  };
+  const snapshotId = randomUUID();
+  const jpeg = Buffer.from('camera command fixture');
+  const chat = t.mock.fn(async () => ({ message: { content: 'I can see a lamp.' } }));
+  t.mock.method(localModel, 'nativeConnection', async () => ({
+    provider: { chat },
+    settings: { model: 'gemma-text', generation: { maxTokens: 1024, thinking: true } },
+    capabilities: { models: [
+      { id: 'gemma-text', chat: true, vision: false, loaded: true },
+      { id: 'unloaded-vision', chat: true, vision: true, loaded: false },
+      { id: 'gemma-vision', chat: true, vision: true, loaded: true }
+    ] }
+  }));
+  const capture = t.mock.method(reachyMiniService, 'dispatchCommand', async (_device, _command, _params, options) => {
+    assert.equal(options.authorizeExecution(), true);
+    return { commandId: snapshotId };
+  });
+  t.mock.method(reachyMiniService, 'getRobot', async () => device);
+  const take = t.mock.method(snapshots, 'take', async () => ({ buffer: jpeg }));
+  const remove = t.mock.method(snapshots, 'remove', async () => {});
+  const textAnswer = t.mock.method(localModel, 'answerQuestion', async () => ({ modelConfigured: true, answer: 'Text answer.' }));
+
+  const result = await conversation.invoke(device, { operation: 'ask', question: 'What can you see right now?' }, {
+    wakeWord: 'Hey Anna'
+  });
+  assert.deepEqual(result, { modelConfigured: true, answer: 'I can see a lamp.', vision: { model: 'gemma-vision' } });
+  assert.equal(capture.mock.callCount(), 1);
+  assert.deepEqual(capture.mock.calls[0].arguments.slice(0, 3), [deviceId, 'snapshot', { quality: 80 }]);
+  assert.equal(capture.mock.calls[0].arguments[3].awaitTerminal, true);
+  assert.deepEqual(take.mock.calls[0].arguments, [deviceId, snapshotId]);
+  assert.deepEqual(remove.mock.calls[0].arguments, [snapshotId]);
+  const [messages, modelSettings, , options] = chat.mock.calls[0].arguments;
+  assert.match(messages[0].content, /^Be warm\./);
+  assert.equal(messages[1].content[0].image_url.url, 'data:image/jpeg;base64,' + jpeg.toString('base64'));
+  assert.equal(options.stream, false);
+  assert.equal(modelSettings.model, 'gemma-vision');
+  assert.deepEqual(modelSettings.generation, { maxTokens: 96, thinking: false });
+  assert.equal(device.settings.reachy.conversation.model, 'gemma-text');
+
+  await conversation.invoke(device, { operation: 'ask', question: 'What can you see on this website?' });
+  assert.equal(textAnswer.mock.callCount(), 1);
+
+  capture.mock.mockImplementationOnce(async () => {
+    await snapshots.removeDevice(deviceId);
+    return { commandId: snapshotId };
+  });
+  const revoked = await conversation.invoke(device, { operation: 'ask', question: 'Can you see me?' });
+  assert.match(revoked.answer, /needs on-demand vision/);
+  assert.equal(take.mock.callCount(), 1);
+  assert.equal(chat.mock.callCount(), 1);
+
+  device.settings.reachy.safeSettings.visionMode = 'presence_only';
+  const disabled = await conversation.invoke(device, { operation: 'ask', question: 'What do you see?' });
+  assert.match(disabled.answer, /needs on-demand vision/);
+  assert.equal(capture.mock.callCount(), 2);
+  assert.equal(chat.mock.callCount(), 1);
 });
 
 test('the saved HomeBrain forecast grounds voice replies without a public web search', async (t) => {

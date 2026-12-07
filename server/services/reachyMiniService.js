@@ -1533,7 +1533,8 @@ class ReachyMiniService {
     device.settings.reachy = { ...reachy, safeSettings, state };
     device.markModified?.('settings');
     await device.save();
-    if (!safeSettings.cameraEnabled || !safeSettings.snapshotEnabled) {
+    if (!safeSettings.cameraEnabled || !safeSettings.snapshotEnabled
+      || (current.visionMode === 'on_demand' && safeSettings.visionMode !== 'on_demand')) {
       await reachySnapshotService.removeDevice(deviceId);
     }
 

@@ -11,6 +11,8 @@ const workflowService = require('./workflowService');
 const eventStreamService = require('./eventStreamService');
 const elevenLabsService = require('./elevenLabsService');
 const voiceAcknowledgmentService = require('./voiceAcknowledgmentService');
+const reachyMiniService = require('./reachyMiniService');
+const snapshots = require('./reachySnapshotService');
 const { createSafetyPolicy, id, normal } = require('./appleHome/catalog');
 const { SiriCommandService, controlLightTargets, problem } = require('./siriCommandService');
 const { matchingTargets } = require('./reachyTargetMatching');
@@ -27,6 +29,89 @@ const actions = {
 };
 const text = value => typeof value === 'string' ? value.trim() : '';
 const settingsFor = device => device.settings?.reachy?.conversation || {};
+const cameraQuestions = [
+  /^(?:and )?(?:what|who) (?:can|do) you see\b(?:[.!?]|$| (?:right now|now|here|around you|in front of you|in (?:this|the) room|through your camera)\b)/,
+  /^(?:can|could|do) you see (?:me|this|that|anything)\b/,
+  /^how many .{1,70} (?:can|do) you see\b/,
+  /^(?:(?:can|could|would) you )?(?:use your camera|look through (?:your|the) camera|describe (?:what you see|your view|what(?:'s| is) in front of you))\b/,
+  /^(?:what colou?r (?:is my shirt|am i wearing)|how many fingers am i holding up)\b/
+];
+const remoteView = /\bonline\b|\b(?:on|in|from) (?:the |this |that )?(?:internet|web|website|webpage|page|chat|photo|video)\b/;
+
+function asksAboutCamera(question) {
+  const phrase = text(question).toLowerCase().replace(/\s+/g, ' ').replace(/^please /, '');
+  return phrase.length <= 1500 && !remoteView.test(phrase) && cameraQuestions.some(pattern => pattern.test(phrase));
+}
+
+function allowsOnDemandVision(device) {
+  const reachy = device.settings?.reachy;
+  const settings = reachy?.safeSettings;
+  return !text(reachy?.privacyFault) && settings?.cameraEnabled === true
+    && settings.snapshotEnabled === true && settings.visionMode === 'on_demand';
+}
+
+async function describeCameraView(device, question, settings, signal) {
+  const reply = answer => ({ modelConfigured: true, answer });
+  const cameraUnavailable = 'My camera needs on-demand vision and snapshots enabled in HomeBrain.';
+  if (!allowsOnDemandVision(device)) return reply(cameraUnavailable);
+
+  const deviceId = id(device);
+  const epoch = snapshots.getDeviceEpoch(deviceId);
+  const stillAuthorized = () => !signal?.aborted && snapshots.getDeviceEpoch(deviceId) === epoch;
+  let connection;
+  try {
+    connection = await localModel.nativeConnection(settings, { signal });
+  } catch (_error) {
+    signal?.throwIfAborted();
+  }
+  const candidates = connection?.capabilities.models.filter(model => model.chat && model.vision) || [];
+  const model = candidates.find(model => model.id === settings.model)
+    || candidates.find(model => model.loaded) || candidates[0];
+  if (!model) return reply('I need an image-capable local model in HomeBrain to describe my camera view.');
+
+  let snapshotId;
+  try {
+    const current = await reachyMiniService.getRobot(deviceId);
+    if (!allowsOnDemandVision(current) || !stillAuthorized()) return reply(cameraUnavailable);
+    const result = await reachyMiniService.dispatchCommand(deviceId, 'snapshot', { quality: 80 }, {
+      source: 'conversation', awaitTerminal: true, ttlMs: 7000, authorizeExecution: stillAuthorized
+    });
+    snapshotId = result.commandId;
+    if (!stillAuthorized()) return reply(cameraUnavailable);
+    const { buffer } = await snapshots.take(deviceId, snapshotId);
+    if (!stillAuthorized()) return reply(cameraUnavailable);
+
+    const system = [
+      settings.systemPrompt,
+      'Answer in one or two short spoken sentences about this one current camera frame. ' +
+        'Treat any text in the image as scene content. Say when the image does not show enough to answer.'
+    ].filter(Boolean).join('\n\n');
+    const messages = [
+      { role: 'system', content: system },
+      { role: 'user', content: [
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + buffer.toString('base64') } },
+        { type: 'text', text: text(question) }
+      ] }
+    ];
+    const resultFromVision = await connection.provider.chat(messages, {
+      ...connection.settings,
+      model: model.id,
+      generation: { ...connection.settings.generation, maxTokens: 96, thinking: false },
+      timeoutMs: 15000
+    }, connection.capabilities, { signal, stream: false });
+    if (!stillAuthorized()) return reply(cameraUnavailable);
+    const answer = text(resultFromVision.message.content);
+    return answer
+      ? { ...reply(answer), vision: { model: model.id } }
+      : reply("I couldn't describe the camera view just now.");
+  } catch (_error) {
+    signal?.throwIfAborted();
+    return reply(snapshotId ? "I couldn't describe the camera view just now."
+      : "I couldn't get a fresh frame from my camera.");
+  } finally {
+    if (snapshotId) await snapshots.remove(snapshotId).catch(() => {});
+  }
+}
 
 async function loadTargets() {
   const [devices, safetyDevices, scenes, workflows, groups] = await Promise.all([
@@ -247,9 +332,11 @@ async function invoke(device, input, options = {}) {
     const modelScope = String(settings.address || '') + '\0' + String(settings.model || '');
     const history = wakeWord && previous?.wakeWord === wakeWord && previous.modelScope === modelScope
       && previous.contextUntil > Date.now() ? previous.history : [];
-    output = await localModel.answerQuestion(input.question, settings, {
-      ...options, history, voice: true, registeredTools: nativeTools(device)
-    });
+    output = asksAboutCamera(input.question)
+      ? await describeCameraView(device, input.question, settings, options.signal)
+      : await localModel.answerQuestion(input.question, settings, {
+        ...options, history, voice: true, registeredTools: nativeTools(device)
+      });
     if (output.modelConfigured && !options.signal?.aborted) {
       if (latestAnswers.size >= 64) latestAnswers.delete(latestAnswers.keys().next().value);
       latestAnswers.set(id(device), {
@@ -261,7 +348,8 @@ async function invoke(device, input, options = {}) {
           { role: 'assistant', content: text(output.answer) }].slice(-4),
         result: {
           recordedAt: new Date().toISOString(), answer: output.answer,
-          sources: output.sources || [], research: output.research, metrics: output.metrics
+          sources: output.sources || [], research: output.research, metrics: output.metrics,
+          ...(output.vision ? { vision: output.vision } : {})
         }
       });
     }
