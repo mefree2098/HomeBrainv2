@@ -883,6 +883,13 @@ class ReachyMiniService {
     return Boolean(this.voiceWebSocket.deviceConnections?.get?.(String(deviceId))?.authenticated);
   }
 
+  bindCommandConnection(deviceId) {
+    const transport = this.voiceWebSocket;
+    const connection = transport?.deviceConnections?.get?.(String(deviceId));
+    return () => this.voiceWebSocket === transport
+      && transport?.isCurrentAuthenticatedConnection?.(deviceId, connection) === true;
+  }
+
   registerPendingCommand(deviceId, envelope, ttlMs) {
     let resolvePromise;
     let rejectPromise;
