@@ -31,7 +31,24 @@ const actions = {
   workflow: new Set(['run'])
 };
 const text = value => typeof value === 'string' ? value.trim() : '';
-const settingsFor = device => device.settings?.reachy?.conversation || {};
+function settingsFor(device, wakeWord = '') {
+  const saved = device.settings?.reachy?.conversation || {};
+  const prompt = saved.wakeWordPrompts?.[wakeWord];
+  return wakeWord && prompt ? { ...saved, systemPrompt: prompt } : saved;
+}
+
+function wakeWordFor(device, value, { requireListening = false } = {}) {
+  if (value === undefined) return '';
+  const wakeWord = text(value).toLowerCase();
+  const safeSettings = device.settings?.reachy?.safeSettings;
+  if (!wakeWord.startsWith('hey ')
+    || !device.supportedWakeWords?.some(phrase => text(phrase).toLowerCase() === wakeWord)
+    || (requireListening && (safeSettings?.wakeWordEnabled === false || safeSettings?.microphoneEnabled === false))) {
+    throw problem(403, 'This wake phrase is disabled for this Reachy.');
+  }
+  return wakeWord;
+}
+
 const cameraRequestIntro = /^(?:(?:and|okay|ok|please)[, ]+)*(?:(?:(?:can|could|would|will) you (?:please )?)?(?:tell(?: me)?|show me)[,: ]+)?/;
 const cameraObservation = /^(?:what|who) (?:(?:(?:can|could|do) you|you(?: (?:can|could))?) (?:(?:actually|currently|really) )?see|(?:are you|you are|you're) (?:(?:actually|currently|really) )?(?:seeing|looking at|able to see))\b/;
 const cameraVisibility = /^(?:can|could|do) you (?:(?:actually|currently|really|still) )?see(?: (?:me|this|that|anything|my (?:face|hands?|shirt)))?\b/;
@@ -261,7 +278,7 @@ const runner = new SiriCommandService({
 
 async function saveSettings(device, input) {
   const current = settingsFor(device);
-  const next = await localModel.prepareSettings(current, input);
+  const next = await localModel.prepareSettings(current, input, device.supportedWakeWords);
   if (next.realtimeVoiceProfileId && next.realtimeVoiceProfileId !== current.realtimeVoiceProfileId
     && !await findRealtimeVoice(next.realtimeVoiceProfileId)) {
     throw problem(400, 'Choose an active HomeBrain profile with a saved ElevenLabs voice.');
@@ -289,13 +306,7 @@ async function streamReply(device, input, signal) {
   if (input.wakeWord === undefined) {
     voiceId = await findRealtimeVoice(settings.realtimeVoiceProfileId);
   } else {
-    const wakeWord = text(input.wakeWord).toLowerCase();
-    const safeSettings = device.settings?.reachy?.safeSettings;
-    if (!wakeWord.startsWith('hey ')
-      || !device.supportedWakeWords?.some(phrase => text(phrase).toLowerCase() === wakeWord)
-      || safeSettings?.wakeWordEnabled === false || safeSettings?.microphoneEnabled === false) {
-      throw problem(403, 'This wake phrase is disabled for this Reachy.');
-    }
+    const wakeWord = wakeWordFor(device, input.wakeWord, { requireListening: true });
     const profile = await voiceAcknowledgmentService.resolveProfileForWakeWord(wakeWord);
     voiceId = text(profile?.voiceId);
   }
@@ -357,8 +368,8 @@ function latestAnswer(device) {
   return null;
 }
 
-function previewBodyPrompt(device) {
-  return embodiment.buildBodyPrompt(reachyMiniService.sanitizeRobot(device), { preview: true });
+function previewBodyPrompt(device, wakeWord) {
+  return embodiment.buildBodyPrompt(reachyMiniService.sanitizeRobot(device), { preview: true, wakeWord });
 }
 
 async function answerMotion(device, question, settings, robot, motion, options) {
@@ -376,8 +387,7 @@ async function answerMotion(device, question, settings, robot, motion, options) 
 }
 
 async function invoke(device, input, options = {}) {
-  const settings = settingsFor(device);
-  if (settings.enabled !== true) throw problem(403, 'Conversation tools are disabled for this Reachy.');
+  if (settingsFor(device).enabled !== true) throw problem(403, 'Conversation tools are disabled for this Reachy.');
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(key => !['operation', 'kind', 'name', 'room', 'onOnly', 'brightness', 'question', 'requestId'].includes(key))
     || ['name', 'room'].some(key => input[key] !== undefined && (typeof input[key] !== 'string' || input[key].length > 120))
@@ -389,15 +399,10 @@ async function invoke(device, input, options = {}) {
   let output;
   let answerMode;
   if (operation === 'ask') {
-    const wakeWord = text(options.wakeWord).toLowerCase();
-    const safeSettings = device.settings?.reachy?.safeSettings;
-    if (options.wakeWord !== undefined && (!wakeWord.startsWith('hey ')
-      || !device.supportedWakeWords?.some(phrase => text(phrase).toLowerCase() === wakeWord)
-      || safeSettings?.wakeWordEnabled === false || safeSettings?.microphoneEnabled === false)) {
-      throw problem(403, 'This wake phrase is disabled for this Reachy.');
-    }
+    const wakeWord = wakeWordFor(device, options.wakeWord, { requireListening: true });
+    const settings = settingsFor(device, wakeWord);
     const previous = latestAnswers.get(id(device));
-    const modelScope = String(settings.address || '') + '\0' + String(settings.model || '');
+    const modelScope = [settings.address, settings.model, settings.systemPrompt].join('\0');
     const history = wakeWord && previous?.wakeWord === wakeWord && previous.modelScope === modelScope
       && previous.contextUntil > Date.now() ? previous.history : [];
     const camera = asksAboutCamera(input.question, wakeWord);
@@ -468,5 +473,5 @@ async function invoke(device, input, options = {}) {
 }
 
 module.exports = {
-  settingsFor, saveSettings, invoke, buildTargets, matchingTargets, streamReply, nativeTools, latestAnswer, previewBodyPrompt
+  settingsFor, wakeWordFor, saveSettings, invoke, buildTargets, matchingTargets, streamReply, nativeTools, latestAnswer, previewBodyPrompt
 };

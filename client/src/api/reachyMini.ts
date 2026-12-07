@@ -76,6 +76,7 @@ export interface ReachyMiniDevice {
     motorModes?: string[]
   }
   supportedActions?: string[]
+  supportedWakeWords?: string[]
   firmwareVersion?: string | null
   daemonVersion?: string | null
   sdkVersion?: string | null
@@ -276,6 +277,7 @@ export interface ReachyConversationSettings {
   model: string
   provider: string
   systemPrompt: string
+  wakeWordPrompts?: Record<string, string>
   pinSaved: boolean
   omlx: OmlxSettings
 }
@@ -389,7 +391,7 @@ export async function discoverReachyConversationModels(id: string, input: { addr
 
 export async function saveReachyConversationSettings(
   id: string,
-  input: Pick<ReachyConversationSettings, "enabled" | "address" | "model" | "systemPrompt" | "omlx"> & { pin?: string }
+  input: Pick<ReachyConversationSettings, "enabled" | "address" | "model" | "systemPrompt" | "wakeWordPrompts" | "omlx"> & { pin?: string }
 ): Promise<ReachyConversationSettings> {
   try {
     const { data } = await api.put(`${conversationPath(id)}/settings`, input)
@@ -481,6 +483,7 @@ export async function previewReachyConversation(
   input: {
     question: string
     model?: string
+    wakeWord?: string
     history?: ReachyResearchMessage[]
     attachments?: ReachyAttachment[]
     useLibrary?: boolean

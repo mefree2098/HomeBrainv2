@@ -17,7 +17,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 
-export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string }) {
+export function ReachyConversationSettingsCard({ deviceId, supportedWakeWords = [] }: {
+  deviceId: string
+  supportedWakeWords?: string[]
+}) {
   const [draft, setDraft] = useState<ReachyConversationSettings | null>(null)
   const [savedAddress, setSavedAddress] = useState("")
   const [pin, setPin] = useState<string>()
@@ -27,6 +30,7 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
   const [busy, setBusy] = useState<"discover" | "save" | "refresh" | null>(null)
   const [status, setStatus] = useState("")
   const [error, setError] = useState("")
+  const wakeWords = supportedWakeWords.filter(phrase => phrase.trim().toLowerCase().startsWith("hey "))
 
   useEffect(() => {
     const controller = new AbortController()
@@ -91,6 +95,10 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
         address: draft.address,
         model: draft.model,
         systemPrompt: draft.systemPrompt,
+        wakeWordPrompts: Object.fromEntries(wakeWords.map(phrase => {
+          const key = phrase.trim().toLowerCase()
+          return [key, draft.wakeWordPrompts?.[key] || ""]
+        })),
         omlx: draft.omlx,
         pin
       })
@@ -139,6 +147,38 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
           <Switch id="reachy-conversation-enabled" checked={draft.enabled} disabled={!!busy}
             onCheckedChange={enabled => setDraft({ ...draft, enabled })} />
         </div>
+        <fieldset className="space-y-3 rounded-lg border p-3">
+          <legend className="px-1 text-sm font-medium">Personality prompts</legend>
+          <div className="space-y-2">
+            <Label htmlFor="reachy-system-prompt">Default personality</Label>
+            <Textarea id="reachy-system-prompt" rows={3} maxLength={4000}
+              placeholder="Describe how the model should speak and answer."
+              disabled={!!busy} value={draft.systemPrompt}
+              onChange={event => setDraft({ ...draft, systemPrompt: event.target.value })} />
+          </div>
+          {wakeWords.length > 0 && (
+            <>
+              <p className="text-xs text-muted-foreground">Leave a wake phrase blank to use the default personality.</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {wakeWords.map((phrase, index) => {
+                  const key = phrase.trim().toLowerCase()
+                  const id = `reachy-wake-personality-${index}`
+                  return (
+                    <div className="space-y-2" key={key}>
+                      <Label htmlFor={id}>{phrase} personality</Label>
+                      <Textarea id={id} rows={4} maxLength={4000}
+                        placeholder="Use default personality"
+                        disabled={!!busy} value={draft.wakeWordPrompts?.[key] || ""}
+                        onChange={event => setDraft({
+                          ...draft, wakeWordPrompts: { ...draft.wakeWordPrompts, [key]: event.target.value }
+                        })} />
+                    </div>
+                  )
+                })}
+              </div>
+            </>
+          )}
+        </fieldset>
         <div className="space-y-2">
           <Label htmlFor="reachy-model-address">Model server address</Label>
           <Input id="reachy-model-address" value={draft.address} disabled={!!busy}
@@ -181,13 +221,6 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
             </SelectContent>
           </Select>
         </div>
-        <div className="space-y-2">
-          <Label htmlFor="reachy-system-prompt">Personality prompt</Label>
-          <Textarea id="reachy-system-prompt" rows={5} maxLength={4000}
-            placeholder="Describe how the model should speak and answer."
-            disabled={!!busy} value={draft.systemPrompt}
-            onChange={event => setDraft({ ...draft, systemPrompt: event.target.value })} />
-        </div>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {status && <p role="status" className="text-sm text-muted-foreground">{status}</p>}
         <Button type="button" className="gap-2" disabled={!!busy || (!!draft.address.trim() && !draft.model)}
@@ -197,7 +230,7 @@ export function ReachyConversationSettingsCard({ deviceId }: { deviceId: string 
         </Button>
         {capabilities && saved?.omlx && saved.address === draft.address && saved.model && (
           <ReachyOmlxPreview key={saved.address + saved.model} deviceId={deviceId} config={saved.omlx}
-            capabilities={capabilities} modelId={saved.model} />
+            capabilities={capabilities} modelId={saved.model} wakeWords={wakeWords} />
         )}
       </CardContent>
     </Card>
