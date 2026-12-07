@@ -342,6 +342,11 @@ class WakeConversationClient(HomeBrainClient):
         if handler.stop_requested:
             await self._stop_reply()
             return
+        if handler.command_ready and not self.capture_reported:
+            self.verifier.reset()
+            LOGGER.info("Transcription completed for %s", handler.reply_wake_word)
+            self.capture_reported = True
+            self.reply_start_deadline = now + STOCK_REPLY_START_TIMEOUT_SECONDS
         if handler.command_ready and await self._listen_during_reply(pcm):
             return
         if not handler.command_ready and now < self.capture_deadline:
@@ -357,10 +362,6 @@ class WakeConversationClient(HomeBrainClient):
             return
         if not handler.command_ready and await self._finish_capture():
             return
-        if handler.command_ready and not self.capture_reported:
-            LOGGER.info("Transcription completed for %s", handler.reply_wake_word)
-            self.capture_reported = True
-            self.reply_start_deadline = now + STOCK_REPLY_START_TIMEOUT_SECONDS
         reply_started_at = handler.reply_started_at
         audio_deadline = (
             reply_started_at + SPEECH_TIMEOUT_SECONDS + 2
@@ -407,6 +408,15 @@ class WakeConversationClient(HomeBrainClient):
             if interruption is not None:
                 phrase = self.handler.reply_wake_word
                 await self._stop_reply(ending=interruption.stop)
+                event = asyncio.create_task(
+                    self.emit_event("voice_session_completed", {
+                        "component": "local_interruption",
+                        "message": "stop" if interruption.stop else "new_command",
+                    }),
+                    name="reachy-interruption-event",
+                )
+                self._message_tasks.add(event)
+                event.add_done_callback(self._message_task_done)
                 wake = interruption.wake
                 if wake is not None and wake.phrase is not None:
                     await self._start_turn(

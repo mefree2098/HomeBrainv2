@@ -29,6 +29,7 @@ MAX_INTERRUPTION_THRESHOLD = 0.012
 INTERRUPTION_HEAD_BYTES = int(1.05 * PCM_BYTES_PER_SECOND)
 MAX_INTERRUPTION_BYTES = int(2.2 * PCM_BYTES_PER_SECOND)
 MIN_INTERRUPTION_VOICE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
+INTERRUPTION_RECHECK_BYTES = int(0.60 * PCM_BYTES_PER_SECOND)
 COMMAND_PRE_ROLL_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
 TRAINED_WAKE_LOOKBACK_SECONDS = 1.2
 MAX_WAKE_WORD_GAP_SECONDS = 0.40
@@ -116,7 +117,7 @@ class WakeVerifier:
         self.segment_bytes = 0
         self.wait_for_silence = False
         self.pause_bytes = 0
-        self.interruption_probed = False
+        self.interruption_probe_bytes = 0
 
     def _voice_window_ready(
         self, pcm: bytes, threshold: float | None = None, *, max_segment: int = MAX_SEGMENT_BYTES
@@ -190,21 +191,24 @@ class WakeVerifier:
         )
 
     def interruption_candidate(self, pcm: bytes, threshold: float) -> InterruptionCandidate | None:
+        if not pcm:
+            return None
         self.history.append(pcm)
+        self.interruption_probe_bytes += len(pcm)
         threshold = min(threshold, MAX_INTERRUPTION_THRESHOLD)
-        if self._voice_window_ready(pcm, threshold, max_segment=MAX_INTERRUPTION_BYTES):
-            paused = self.silence_bytes >= SILENCE_BYTES
-            audio = self.history.snapshot()
+        ready = self._voice_window_ready(pcm, threshold)
+        if ready and self.silence_bytes >= SILENCE_BYTES:
+            audio = self.history.snapshot()[-MAX_INTERRUPTION_BYTES:]
             self.reset()
-            self.wait_for_silence = not paused
-            return InterruptionCandidate(audio, paused)
+            return InterruptionCandidate(audio, True)
         if (
-            not self.interruption_probed
-            and self.voiced_bytes >= MIN_INTERRUPTION_VOICE_BYTES
+            self.voiced_bytes >= MIN_INTERRUPTION_VOICE_BYTES
             and self.segment_bytes >= INTERRUPTION_HEAD_BYTES
+            and self.interruption_probe_bytes >= INTERRUPTION_RECHECK_BYTES
         ):
-            self.interruption_probed = True
-            return InterruptionCandidate(self.history.snapshot(), False)
+            # Keep overlap across probes so a command survives sustained playback or fan noise.
+            self.interruption_probe_bytes = 0
+            return InterruptionCandidate(self.history.snapshot()[-MAX_INTERRUPTION_BYTES:], False)
         return None
 
     def confirm_interruption(
@@ -216,13 +220,15 @@ class WakeVerifier:
         transcript = " ".join(word["word"] for word in words)
         if matches_playback(re.findall(r"[a-z0-9]+", transcript), replies):
             return None
-        if not complete and STOP_BEGINNING.match(transcript):
-            # "Stop talking" can be the beginning of a longer request. Wait
-            # for a pause before treating it as a command to close the turn.
-            return None
         stop = spoken_stop_command(transcript) and all(
             word["conf"] >= MIN_STOP_WORD_CONFIDENCE for word in words if word["word"] in STOP_WORDS
         )
+        if not complete and STOP_BEGINNING.match(transcript):
+            # Background audio can keep VAD open after a complete stop phrase.
+            # Still require a pause after its last recognized word.
+            end = words[-1].get("end")
+            if not stop or end is None or len(pcm) - round(end * PCM_BYTES_PER_SECOND) < SILENCE_BYTES:
+                return None
         if not stop and len(words) == 1 and transcript not in {"why", "when", "where", "how", "what", "who"}:
             return None
         start = round(words[0]["start"] * SAMPLE_RATE) * 2

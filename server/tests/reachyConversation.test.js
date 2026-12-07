@@ -19,6 +19,7 @@ const weatherService = require('../services/weatherService');
 const omlxSettings = require('../services/omlxSettings');
 const reachyMiniService = require('../services/reachyMiniService');
 const snapshots = require('../services/reachySnapshotService');
+const indoorClimate = require('../services/indoorClimateService');
 
 test('real-time speech uses the active voice for an enrolled full wake phrase', async (t) => {
   const device = {
@@ -233,6 +234,48 @@ test('a camera question uses one authorized snapshot and the loaded vision model
   }
   assert.equal(capture.mock.callCount(), 2 + cameraQuestions.length);
   assert.equal(textAnswer.mock.callCount(), textQuestions.length);
+});
+
+test('indoor voice questions use the selected monitor or requested room and keep readings local', async (t) => {
+  const now = new Date();
+  t.mock.method(settingsService, 'getSetting', async () => 'America/Denver');
+  const outdoor = t.mock.method(weatherService, 'fetchHomeVoiceWeather', async () => null);
+  t.mock.method(indoorClimate, 'getLatestSnapshot', async () => ({
+    deviceName: 'Living Room Atmosphere', room: 'Living room', isOnline: true, observedAt: now,
+    temperatureF: 77.1, humidityPct: 38, co2Ppm: 510, device: 'internal-id'
+  }));
+  t.mock.method(indoorClimate, 'listClimateSensors', async () => []);
+  t.mock.method(Device, 'find', () => ({ select: () => ({ lean: async () => [{
+    name: 'Theater thermostat', room: 'Theater', temperature: 66.2, targetTemperature: 70,
+    isOnline: true, lastSeen: now
+  }] }) }));
+  const chat = t.mock.fn(async () => ({ message: { content: 'Here is the indoor reading.' } }));
+  const settings = { address: 'http://127.0.0.1:8000', provider: 'omlx', model: 'fixture' };
+  const connection = {
+    provider: { chat },
+    settings: { ...omlxSettings.settingsFor({ webSearchMode: 'always' }), model: 'fixture' },
+    capabilities: {
+      models: [{ id: 'fixture', chat: true }], capabilities: { search: { state: 'available' } }, mcp: { tools: [] }
+    }
+  };
+  const options = { voice: true, connection };
+  const question = 'What is the temperature inside the home?';
+  await localModel.answerQuestion(question, settings, options);
+  await localModel.answerQuestion('And the humidity?', settings, { ...options, history: [{ role: 'user', content: question }] });
+  await localModel.answerQuestion('How cold is the theater?', settings, options);
+  await localModel.answerQuestion('What is the temperature in the garage?', settings, options);
+  const [home, humidity, theater, missing] = chat.mock.calls.map(call => call.arguments[0][0].content);
+  assert.match(home, /Living Room Atmosphere.*"current":true,"temperatureF":77\.1/);
+  assert.doesNotMatch(home, /internal-id/);
+  assert.match(humidity, /"humidityPct":38/);
+  assert.match(theater, /"temperatureF":66\.2.*"setpointF":70/);
+  assert.match(missing, /"requestedRoom":"garage","readings":\[\]/);
+  assert.equal(outdoor.mock.callCount(), 0);
+  for (const call of chat.mock.calls) assert.deepEqual(call.arguments[3].tools, []);
+
+  const tool = conversation.nativeTools({}).find(entry => entry.spec.function.name === 'homebrain_indoor_climate');
+  const result = await tool.run({ room: 'Theater' });
+  assert.equal(result.readings[0].temperatureF, 66.2);
 });
 
 test('the saved HomeBrain forecast grounds voice replies without a public web search', async (t) => {
