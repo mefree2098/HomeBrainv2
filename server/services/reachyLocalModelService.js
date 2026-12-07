@@ -244,7 +244,8 @@ async function answerQuestion(question, settings, options = {}) {
   }
   const address = normalizeAddress(settings.address);
   try {
-    const homeContext = options.voice && !options.motionTool ? await homeVoiceContext(prompt, settings, options) : undefined;
+    const useHomeContext = (options.voice || options.includeHomeContext) && !options.motionTool;
+    const homeContext = useHomeContext ? await homeVoiceContext(prompt, settings, options) : undefined;
     if (settings.provider !== 'ollama') {
       const connection = options.connection || await nativeConnection(settings, { signal: options.signal });
       if (connection) {
