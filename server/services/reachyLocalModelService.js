@@ -240,23 +240,40 @@ async function answerQuestion(question, settings, options = {}) {
   }
   const address = normalizeAddress(settings.address);
   try {
-    const homeContext = options.voice ? await homeVoiceContext(prompt, settings, options) : undefined;
+    const homeContext = options.voice && !options.motionTool ? await homeVoiceContext(prompt, settings, options) : undefined;
     if (settings.provider !== 'ollama') {
       const connection = options.connection || await nativeConnection(settings, { signal: options.signal });
       if (connection) {
         const model = connection.capabilities.models.find(candidate => candidate.id === settings.model);
         if (!model?.chat) throw problem(409, 'The selected oMLX chat model is unavailable. Refresh the model list.');
-        if (options.schema) return await structuredAnswer(connection, prompt, options.schema, options);
-        return await researchAnswer(connection.provider, connection.capabilities, connection.settings, {
+        const promptSettings = {
+          ...connection.settings,
+          systemPrompt: [connection.settings.systemPrompt, options.bodyPrompt].filter(Boolean).join('\n\n')
+        };
+        if (options.motionTool) {
+          if (!promptSettings.toolCalling || model.toolCalling === false) {
+            return { modelConfigured: true, answer: 'Motion tools are unavailable for the selected model.' };
+          }
+          return await researchAnswer(connection.provider, connection.capabilities, {
+            ...promptSettings, webSearchMode: 'disabled', approvedMcp: []
+          }, {
+            ...options, question: prompt, registeredTools: [options.motionTool],
+            requiredTool: options.motionTool.spec.function.name
+          });
+        }
+        if (options.schema) return await structuredAnswer({ ...connection, settings: promptSettings }, prompt, options.schema, options);
+        return await researchAnswer(connection.provider, connection.capabilities, promptSettings, {
           ...options, homeContext, question: prompt
         });
       }
     }
+    if (options.motionTool) return { modelConfigured: true, answer: 'Motion tools require a tool-capable oMLX model.' };
     if (options.schema || options.content) throw problem(409, 'Choose a compatible oMLX model to use this input.');
     const pin = await pinFor({}, settings, address);
     const messages = [
       { role: 'system', content: [
         settings.systemPrompt || 'You are a Reachy Mini assistant. Give a concise, helpful spoken answer.',
+        options.bodyPrompt,
         homeContext?.instructions
       ].filter(Boolean).join('\n\n') },
       ...(options.history || []), { role: 'user', content: prompt }

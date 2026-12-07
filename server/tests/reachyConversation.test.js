@@ -59,6 +59,81 @@ test('voice follow-ups carry recent context for the same robot, model, and wake 
   assert.deepEqual(answer.mock.calls[2].arguments[2].history, []);
 });
 
+test('a paired movement turn grounds the local model and actuates only the current robot once', async (t) => {
+  const device = {
+    _id: 'embodied-voice-fixture',
+    supportedWakeWords: ['Hey Anna', 'Hey Henry'],
+    settings: { registered: true, reachy: {
+      sdkVersion: '1.15.1', daemonVersion: '1.15.1',
+      state: { motorMode: 'enabled', awake: true },
+      capabilityMetadata: { actions: ['play_move', 'look', 'set_antennas', 'set_body_yaw'] },
+      conversation: {
+        enabled: true, provider: 'omlx', address: 'http://127.0.0.1:8000',
+        model: 'fixture', systemPrompt: 'Speak warmly.'
+      }
+    } }
+  };
+  const question = 'Could you nod your head once, please?';
+  t.mock.method(reachyMiniService, 'isConnected', () => true);
+  t.mock.method(reachyMiniService, 'getRobot', async () => device);
+  t.mock.method(events, 'publishSafe', async () => {});
+  const dispatch = t.mock.method(reachyMiniService, 'dispatchCommand', async (_id, _command, _parameters, options) => {
+    assert.equal(options.authorizeExecution(), true);
+    assert.equal(options.awaitTerminal, true);
+    return { status: 'completed' };
+  });
+  const toolName = 'homebrain_reachy_motion';
+  const call = (id, move) => ({ id, function: { name: toolName, arguments: JSON.stringify({ move }) } });
+  const chat = t.mock.fn(async (messages, _settings, _capabilities, options) => {
+    if (options.toolChoice?.function?.name === toolName) {
+      assert.deepEqual(options.tools.map(tool => tool.function.name), [toolName]);
+      return { message: { tool_calls: [call('first', 'nod'), call('second', 'shake_head')] } };
+    }
+    return { message: { content: 'I nodded.' } };
+  });
+  const connection = {
+    provider: { chat },
+    settings: { ...omlxSettings.settingsFor({ webSearchMode: 'always' }), model: 'fixture', systemPrompt: 'Speak warmly.' },
+    capabilities: {
+      models: [{ id: 'fixture', chat: true }],
+      capabilities: { search: { state: 'available' } }, mcp: { tools: [] }
+    }
+  };
+  const options = { wakeWord: 'Hey Henry', connection, authorizeMotion: () => true };
+  const reply = await conversation.invoke(device, { operation: 'ask', question }, options);
+  assert.equal(reply.answer, 'I nodded.');
+  assert.equal(dispatch.mock.callCount(), 1);
+  assert.deepEqual(dispatch.mock.calls[0].arguments.slice(0, 3), [device._id, 'play_move', { move: 'nod' }]);
+  const messages = chat.mock.calls[0].arguments[0];
+  assert.match(messages[0].content, /physical Reachy Mini Wireless/);
+  assert.match(messages[0].content, /camera.*four-microphone array.*speaker/);
+  assert.match(messages[0].content, /head directions left, right/);
+  assert.match(messages[0].content, /daemon 1\.15\.1, SDK 1\.15\.1/);
+  assert.match(messages[0].content, /active wake voice name for this turn is "Henry"/);
+  assert.match(messages[0].content, /Speak warmly\./);
+  assert.match(chat.mock.calls[1].arguments[0].find(message => message.tool_call_id === 'first').content, /completed/);
+  assert.equal(device.settings.reachy.conversation.systemPrompt, 'Speak warmly.');
+
+  const refused = await conversation.invoke(device, { operation: 'ask', question }, { ...options, authorizeMotion: () => false });
+  assert.match(refused.answer, /couldn't confirm that movement/);
+  assert.equal(dispatch.mock.callCount(), 1);
+
+  device.settings.reachy.state.motorMode = 'disabled';
+  const disabled = await conversation.invoke(device, { operation: 'ask', question }, options);
+  assert.match(disabled.answer, /motors need to be enabled/);
+  assert.equal(dispatch.mock.callCount(), 1);
+
+  const normal = t.mock.method(localModel, 'answerQuestion', async () => ({ modelConfigured: true, answer: 'The base can swivel.' }));
+  await conversation.invoke(device, { operation: 'ask', question: 'How do you nod your head?' }, options);
+  await conversation.invoke(device, { operation: 'ask', question }, { wakeWord: 'Hey Henry' });
+  for (const { arguments: [, , request] } of normal.mock.calls) {
+    assert.equal(request.motionTool, undefined);
+    assert.match(request.bodyPrompt, /physical Reachy Mini Wireless/);
+  }
+  assert.match(conversation.previewBodyPrompt(device), /This is the HomeBrain preview/);
+  assert.equal(dispatch.mock.callCount(), 1);
+});
+
 test('a camera question uses one authorized snapshot and the loaded vision model', async (t) => {
   const deviceId = 'camera-conversation-fixture';
   const device = {
@@ -104,7 +179,8 @@ test('a camera question uses one authorized snapshot and the loaded vision model
   assert.deepEqual(take.mock.calls[0].arguments, [deviceId, snapshotId]);
   assert.deepEqual(remove.mock.calls[0].arguments, [snapshotId]);
   const [messages, modelSettings, , options] = chat.mock.calls[0].arguments;
-  assert.match(messages[0].content, /^Be warm\./);
+  assert.match(messages[0].content, /physical Reachy Mini Wireless/);
+  assert.match(messages[0].content, /Be warm\./);
   assert.deepEqual(messages[1].content[0], { type: 'text', text: 'What can you see right now?' });
   assert.equal(messages[1].content[1].image_url.url, 'data:image/jpeg;base64,' + jpeg.toString('base64'));
   assert.equal(options.stream, undefined);

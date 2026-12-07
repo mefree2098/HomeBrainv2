@@ -676,6 +676,7 @@ router.post('/:deviceId/conversation/preview', conversationRateLimit, admin, (re
     }
     const result = await reachyLocalModelService.answerQuestion(question, modelOverride ? { ...settings, model: modelOverride } : settings, {
       ...options, history, connection, hasAttachments, content: prepared.content, schema: req.body?.schema,
+      bodyPrompt: reachyConversationService.previewBodyPrompt(device),
       attachmentSearchAllowed: req.body?.allowAttachmentSearch === true && connection?.settings.allowAttachmentSearch && !req.body.useLibrary,
       registeredTools: settings.enabled ? reachyConversationService.nativeTools(device) : []
     });
@@ -714,10 +715,11 @@ router.post('/:deviceId/conversation/ask', conversationRateLimit, async (req, re
   try {
     const device = await authorizeSteadyReachyDevice(req, res);
     if (!device) return;
+    const authorizeMotion = reachyMiniService.bindCommandConnection(req.params.deviceId);
     return conversationReply(req, res, async options => {
       const result = await reachyConversationService.invoke(device, {
         operation: 'ask', question: req.body?.question
-      }, { ...options, wakeWord: req.body?.wakeWord });
+      }, { ...options, wakeWord: req.body?.wakeWord, authorizeMotion });
       return {
         modelConfigured: result.modelConfigured,
         answer: result.answer,

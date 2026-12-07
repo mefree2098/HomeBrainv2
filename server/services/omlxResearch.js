@@ -374,8 +374,12 @@ async function researchAnswer(provider, capabilities, settings, options) {
   let exhausted = true;
   for (let round = 0; round < research.limits.maxRounds && research.callCount < research.limits.maxCalls; round += 1) {
     if (primary && verifiedSources([...research.sources.values()], primary).length >= primary.count) break;
-    const choice = round === 0 && required && web && !research.searchStarted
-      ? { type: 'function', function: { name: SEARCH } } : undefined;
+    let choice;
+    if (round === 0) {
+      const name = catalog.has(options.requiredTool) ? options.requiredTool
+        : required && web && !research.searchStarted ? SEARCH : null;
+      if (name) choice = { type: 'function', function: { name } };
+    }
     completion = await generation(true, choice);
     const calledTools = Boolean(completion.message.tool_calls?.length);
     if (calledTools) await research.replyToCalls(messages, completion.message, catalog);
