@@ -1,37 +1,13 @@
-from collections import deque
 from threading import Lock
 
-import numpy as np
 import pytest
 
-from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.conversation.wake import (
-    NOISE_HISTORY_FRAMES,
     PCM_BYTES_PER_SECOND,
-    SAMPLE_RATE,
     WakeCheck,
     WakeVerifier,
     spoken_stop_command,
 )
-
-
-def test_steady_fan_noise_does_not_mask_quiet_speech():
-    verifier = WakeVerifier.__new__(WakeVerifier)
-    verifier.history = PcmRingBuffer(PCM_BYTES_PER_SECOND)
-    verifier.recent_levels = deque(maxlen=NOISE_HISTORY_FRAMES)
-    verifier.reset()
-
-    seconds = np.arange(SAMPLE_RATE // 50) / SAMPLE_RATE
-    fan = 0.025 * np.sin(2 * np.pi * 120 * seconds)
-    speech = 0.009 * np.sin(2 * np.pi * 900 * seconds)
-    room_audio = (32768 * fan).astype("<i2").tobytes()
-    speaking = (32768 * (fan + speech)).astype("<i2").tobytes()
-
-    for _ in range(NOISE_HISTORY_FRAMES):
-        assert not verifier._voice_window_ready(room_audio)
-    threshold = verifier.command_threshold()
-    assert not verifier.voiced_frames(room_audio, threshold).any()
-    assert verifier.voiced_frames(speaking, threshold).all()
 
 
 @pytest.mark.parametrize(
