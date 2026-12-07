@@ -23,11 +23,14 @@ MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
 MIN_STOP_WORD_CONFIDENCE = 0.80
+MIN_FOCUSED_STOP_WORD_CONFIDENCE = 0.65
+STOP_FINAL_WORD_MARGIN_SECONDS = 0.18
+STOP_WINDOW_BYTES = int(1.6 * PCM_BYTES_PER_SECOND)
 MAX_INTERRUPTION_THRESHOLD = 0.012
-INTERRUPTION_HEAD_BYTES = int(1.05 * PCM_BYTES_PER_SECOND)
+INTERRUPTION_HEAD_BYTES = int(0.75 * PCM_BYTES_PER_SECOND)
 MAX_INTERRUPTION_BYTES = int(2.2 * PCM_BYTES_PER_SECOND)
 MIN_INTERRUPTION_VOICE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
-INTERRUPTION_RECHECK_BYTES = int(0.60 * PCM_BYTES_PER_SECOND)
+INTERRUPTION_RECHECK_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
 WAKE_PROBE_BYTES = int(0.70 * PCM_BYTES_PER_SECOND)
 WAKE_FINAL_WORD_MARGIN_SECONDS = 0.12
 COMMAND_PRE_ROLL_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
@@ -39,15 +42,21 @@ SIMILAR_PHRASES = (
     "hey anthony", "hey emma", "hey on a", "hey harry", "hey heather",
     "hey terry", "hey harvey", "hey hank",
 )
-STOP_PHRASE = r"(?:stop(?: (?:listening|talking|speaking))?|shut up|be quiet)"
+STOP_DIRECTIVES = ("stop talking", "stop speaking", "stop listening", "shut up", "be quiet")
+STOP_PHRASE = "(?:stop|" + "|".join(STOP_DIRECTIVES) + ")"
 STOP_COMMAND = re.compile(
     rf"(?:(?:hey )?(?:anna|henry) )?(?:please )?(?:(?:can|could|would) you )?(?:please )?"
     rf"{STOP_PHRASE}(?:(?: and)? {STOP_PHRASE})?(?: (?:anna|henry))?(?: please)?"
 )
-STOP_BEGINNING = re.compile(
-    r"^(?:(?:hey )?(?:anna|henry) |please |(?:can|could|would) you )*(?:stop|shut|be quiet)\b"
-)
 STOP_WORDS = frozenset({"stop", "talking", "speaking", "listening", "shut", "up", "quiet"})
+STOP_GRAMMAR = (
+    "[unk]", "stop", *STOP_DIRECTIVES, "please", "can you", "could you", "would you",
+    "hey anna", "hey henry", "anna", "henry", "and",
+    # Alternatives let a request to keep speaking or change topics win the decode.
+    "start talking", "keep talking", "do not stop", "don't stop", "never stop",
+    "stop talking about", "stop listening to", "be quiet for", "shut up when",
+    "who said", "say", "read", "tell", "if", "until",
+)
 
 
 def spoken_stop_command(text: str) -> bool:
@@ -198,13 +207,18 @@ class WakeVerifier:
             if phrase.lower().startswith("hey ") and phrase[4:].strip()
         )
 
-    def interruption_candidate(self, pcm: bytes, threshold: float) -> InterruptionCandidate | None:
+    def interruption_candidate(
+        self, pcm: bytes, threshold: float, *, allow_candidate: bool = True,
+    ) -> InterruptionCandidate | None:
         if not pcm:
             return None
         self.history.append(pcm)
         self.interruption_probe_bytes += len(pcm)
         threshold = min(threshold, MAX_INTERRUPTION_THRESHOLD)
-        if self._voice_window_complete(pcm, threshold):
+        complete = self._voice_window_complete(pcm, threshold)
+        if not allow_candidate:
+            return None
+        if complete:
             audio = self.history.snapshot()[-MAX_INTERRUPTION_BYTES:]
             self.reset()
             return InterruptionCandidate(audio, True)
@@ -218,9 +232,49 @@ class WakeVerifier:
             return InterruptionCandidate(self.history.snapshot()[-MAX_INTERRUPTION_BYTES:], False)
         return None
 
+    def confirm_spoken_stop(self, pcm: bytes, replies: tuple[str, ...], complete: bool) -> bool:
+        pcm = pcm[-STOP_WINDOW_BYTES:]
+        words = self._recognize(pcm, list(STOP_GRAMMAR))
+        known = [index for index, word in enumerate(words) if word["word"] != "[unk]"]
+        if not known:
+            return False
+        # Allow residual speaker audio at the edges. Unknown speech inside the
+        # command or a recognized continuation must not form a stop.
+        command = words[known[0] : known[-1] + 1]
+        transcript = " ".join(word["word"] for word in command)
+        if not spoken_stop_command(transcript):
+            return False
+        directives = [phrase for phrase in STOP_DIRECTIVES if phrase in transcript]
+        if not directives:
+            if not complete or len(command) != len(words):
+                return False
+            directives = ["stop"]
+        if any(matches_playback(phrase.split(), replies) for phrase in directives):
+            return False
+        confidence = [word["conf"] for word in command if word["word"] in STOP_WORDS]
+        if (
+            min(confidence) < MIN_FOCUSED_STOP_WORD_CONFIDENCE
+            or sum(confidence) / len(confidence) < MIN_STOP_WORD_CONFIDENCE
+        ):
+            return False
+        if any(
+            after["start"] - before["end"] > MAX_WAKE_WORD_GAP_SECONDS
+            for before, after in pairwise(command)
+        ):
+            return False
+        final_word_age = len(pcm) / PCM_BYTES_PER_SECOND - command[-1]["end"]
+        return complete or final_word_age >= STOP_FINAL_WORD_MARGIN_SECONDS
+
     def confirm_interruption(
         self, pcm: bytes, replies: tuple[str, ...], complete: bool = True, phrases: tuple[str, ...] = ()
     ) -> Interruption | None:
+        if not complete:
+            # A fragment during continuous playback is only enough to start a
+            # new turn once a full wake phrase has been confirmed.
+            wake = self.confirm(phrases, pcm, complete=False) if phrases else None
+            if wake and wake.phrase and not matches_playback(wake.phrase.lower().split(), replies):
+                return Interruption(pcm, False, wake)
+            return None
         words = self._recognize(pcm)
         if not words or sum(word["conf"] >= MIN_WORD_CONFIDENCE for word in words) * 3 < len(words) * 2:
             return None
@@ -230,12 +284,6 @@ class WakeVerifier:
         stop = spoken_stop_command(transcript) and all(
             word["conf"] >= MIN_STOP_WORD_CONFIDENCE for word in words if word["word"] in STOP_WORDS
         )
-        if not complete and STOP_BEGINNING.match(transcript):
-            # Background audio can keep VAD open after a complete stop phrase.
-            # Still require a pause after its last recognized word.
-            end = words[-1].get("end")
-            if not stop or end is None or len(pcm) - round(end * PCM_BYTES_PER_SECOND) < SILENCE_BYTES:
-                return None
         if not stop and len(words) == 1 and transcript not in {"why", "when", "where", "how", "what", "who"}:
             return None
         start = round(words[0]["start"] * SAMPLE_RATE) * 2

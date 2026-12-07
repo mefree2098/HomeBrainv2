@@ -48,14 +48,14 @@ def test_only_new_speech_interrupts_playback(transcript, speaker, is_stop, accep
 
 def test_incomplete_stop_waits_for_a_pause():
     verifier = WakeVerifier.__new__(WakeVerifier)
-    verifier._recognize = lambda _pcm: [
-        {"word": "stop", "conf": 0.99, "start": 0.15},
-        {"word": "talking", "conf": 0.99, "start": 0.32},
+    verifier._recognize = lambda _pcm, _grammar: [
+        {"word": "stop", "conf": 0.99, "start": 0.15, "end": 0.30},
+        {"word": "talking", "conf": 0.99, "start": 0.32, "end": 0.68},
     ]
     pcm = bytes(24_000)
 
-    assert verifier.confirm_interruption(pcm, (), complete=False) is None
-    assert verifier.confirm_interruption(pcm, (), complete=True).stop
+    assert not verifier.confirm_spoken_stop(pcm, (), complete=False)
+    assert verifier.confirm_spoken_stop(pcm, (), complete=True)
     assert spoken_stop_command("Anna, please stop talking.")
     assert not spoken_stop_command("Who said shut up?")
 
@@ -79,16 +79,57 @@ def test_interruption_probes_overlap_during_sustained_playback():
 def test_completed_stop_is_recognized_whilst_background_audio_keeps_vad_open():
     verifier = WakeVerifier.__new__(WakeVerifier)
     words = [
-        {"word": "stop", "conf": 0.99, "start": 0.2, "end": 0.38},
-        {"word": "talking", "conf": 0.99, "start": 0.4, "end": 0.68},
+        {"word": "[unk]", "conf": 0.91, "start": 0.0, "end": 0.18},
+        {"word": "stop", "conf": 0.78, "start": 0.2, "end": 0.38},
+        {"word": "talking", "conf": 0.97, "start": 0.4, "end": 0.68},
+        {"word": "[unk]", "conf": 0.71, "start": 0.71, "end": 0.91},
     ]
-    verifier._recognize = lambda _pcm: words
+    verifier._recognize = lambda _pcm, _grammar: words
     pcm = bytes(PCM_BYTES_PER_SECOND)
 
-    assert verifier.confirm_interruption(pcm, ("It is cloudy today.",), complete=False).stop
-    assert verifier.confirm_interruption(pcm, ('The phrase was "stop talking".',), complete=False) is None
-    words[-1]["end"] = 0.82
+    assert verifier.confirm_spoken_stop(pcm, ("It is cloudy today.",), complete=False)
+    assert not verifier.confirm_spoken_stop(pcm, ('The phrase was "stop talking".',), complete=False)
+    words[2]["end"] = 0.89
+    assert not verifier.confirm_spoken_stop(pcm, (), complete=False)
+
+
+@pytest.mark.parametrize("transcript", (
+    "stop talking about", "keep talking", "don't stop talking", "who said shut up",
+    "stop [unk] talking", "[unk] [unk]",
+))
+def test_focused_stop_ignores_continuations_and_unrelated_speech(transcript):
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    verifier._recognize = lambda _pcm, _grammar: [
+        {"word": word, "conf": 0.99, "start": index * 0.2, "end": index * 0.2 + 0.15}
+        for index, word in enumerate(transcript.split())
+    ]
+    assert not verifier.confirm_spoken_stop(
+        bytes(PCM_BYTES_PER_SECOND), ("It is cloudy today.",), complete=True,
+    )
+
+
+def test_unfinished_playback_probe_only_opens_a_turn_on_an_enrolled_wake():
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    wake = WakeCheck("Hey Henry", b"next question")
+    verifier.confirm = lambda _phrases, _pcm, *, complete: wake
+    pcm = bytes(24_000)
+
     assert verifier.confirm_interruption(pcm, (), complete=False) is None
+    phrases = ("Hey Anna", "Hey Henry")
+    assert verifier.confirm_interruption(pcm, (), complete=False, phrases=phrases).wake is wake
+    assert verifier.confirm_interruption(pcm, ("Say Hey Henry.",), complete=False, phrases=phrases) is None
+
+
+def test_a_busy_stop_decoder_keeps_receiving_audio():
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    verifier.history = PcmRingBuffer(3 * PCM_BYTES_PER_SECOND)
+    verifier.reset()
+    frame = b"\x00\x04" * 320
+    for _ in range(50):
+        assert verifier.interruption_candidate(frame, 0.01, allow_candidate=False) is None
+    candidate = verifier.interruption_candidate(frame, 0.01)
+    assert candidate is not None
+    assert candidate.audio == frame * 51
 
 
 def test_wake_probes_preserve_audio_when_a_confirmation_is_still_running():
