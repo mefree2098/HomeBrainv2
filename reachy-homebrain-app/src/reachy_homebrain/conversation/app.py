@@ -4,8 +4,11 @@ import asyncio
 import logging
 import math
 import time
+import wave
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 
 import numpy as np
@@ -55,11 +58,20 @@ THINKING_CYCLE_SECONDS = 2.4
 
 
 def ready_chime() -> np.ndarray:
-    duration = 0.10
+    duration = 0.18
     seconds = np.arange(round(duration * SAMPLE_RATE)) / SAMPLE_RATE
-    envelope = np.minimum(np.minimum(seconds / 0.012, (duration - seconds) / 0.035), 1.0)
-    phase = 2 * np.pi * (780 * seconds + 750 * seconds**2)
-    return (0.48 * envelope * np.sin(phase)).astype(np.float32)
+    envelope = np.minimum(np.minimum(seconds / 0.008, (duration - seconds) / 0.034), 1.0)
+    phase = 2 * np.pi * (820 * seconds + 1050 * seconds**2)
+    return (0.64 * envelope * np.sin(phase)).astype(np.float32)
+
+
+def write_ready_chime(path: Path) -> None:
+    pcm = np.rint(ready_chime() * 32767).astype("<i2")
+    with wave.open(str(path), "wb") as sound:
+        sound.setnchannels(1)
+        sound.setsampwidth(2)
+        sound.setframerate(SAMPLE_RATE)
+        sound.writeframes(pcm.tobytes())
 
 
 class WakeConversationClient(HomeBrainClient):
@@ -99,6 +111,7 @@ class WakeConversationClient(HomeBrainClient):
         self.capture_flushed = False
         self.capture_reported = False
         self.wake_monitor_reported = False
+        self.ready_chime_file: str | None = None
 
     async def _audio_loop(self, stop_event: Event) -> None:
         await self.authenticated.wait()
@@ -108,6 +121,21 @@ class WakeConversationClient(HomeBrainClient):
             except (ImportError, OSError, RuntimeError) as error:
                 LOGGER.error("Wake verification unavailable: %s", error)
         self.robot.media.start_playing()
+        with ExitStack() as cue_files:
+            try:
+                directory = cue_files.enter_context(TemporaryDirectory(prefix="reachy-ready-chime-"))
+                path = Path(directory) / "ready.wav"
+                write_ready_chime(path)
+            except OSError:
+                LOGGER.warning("Reachy could not prepare the wake sound file. Using the audio stream.")
+            else:
+                self.ready_chime_file = str(path)
+            try:
+                await self._run_voice_audio(stop_event)
+            finally:
+                self.ready_chime_file = None
+
+    async def _run_voice_audio(self, stop_event: Event) -> None:
         tasks = [
             asyncio.create_task(self._transcription_loop()),
             asyncio.create_task(self.stream.play_loop()),
@@ -323,13 +351,26 @@ class WakeConversationClient(HomeBrainClient):
         if acknowledged:
             self.stats["wakeWordsDetected"] += 1
             LOGGER.info("Confirmed local wake phrase: %s", phrase)
-            self.robot.media.push_audio_sample(ready_chime())
-            LOGGER.info("Played the ready chime")
+            chime = asyncio.create_task(asyncio.to_thread(self._play_ready_chime), name="reachy-ready-chime")
+            self._message_tasks.add(chime)
+            chime.add_done_callback(self._message_task_done)
             self.wake_command_preroll = preroll
             await self._start_wake_command(pcm)
         else:
             LOGGER.info("Continuing the conversation with %s", phrase)
             await self._transcribe_pcm(pcm)
+
+    def _play_ready_chime(self) -> None:
+        sound_file = self.ready_chime_file
+        if sound_file is not None:
+            try:
+                self.robot.media.play_sound(sound_file)
+                LOGGER.info("Queued the ready chime through Reachy's sound player")
+                return
+            except (OSError, RuntimeError):
+                LOGGER.warning("Reachy's sound player could not start the chime. Using the audio stream.")
+        self.robot.media.push_audio_sample(ready_chime())
+        LOGGER.info("Queued the ready chime through Reachy's audio stream")
 
     async def _start_wake_command(self, pcm: bytes) -> None:
         self.wake_command_audio.append_until_full(pcm)

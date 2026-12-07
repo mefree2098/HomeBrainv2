@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "artifact": "reachy-homebrain-app",
   "appEntryPoint": "reachy-homebrain-app",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "protocol": {
     "name": "homebrain-reachy",
     "version": 1
