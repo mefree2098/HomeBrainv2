@@ -93,6 +93,7 @@ class WakeConversationClient(HomeBrainClient):
         self.rearm_at = 0.0
         self.confirmation: asyncio.Task[WakeCheck] | None = None
         self.interruption: asyncio.Task[Interruption | None] | None = None
+        self.stop_confirmation: asyncio.Task[bool] | None = None
         self.transcription_restart: asyncio.Task[None] | None = None
         self.wake_candidate: WakeCandidate | None = None
         self.follow_up: tuple[str, float] | None = None
@@ -243,6 +244,9 @@ class WakeConversationClient(HomeBrainClient):
         if self.interruption is not None:
             self.interruption.cancel()
             self.interruption = None
+        if self.stop_confirmation is not None:
+            self.stop_confirmation.cancel()
+            self.stop_confirmation = None
         self.following_audio.clear()
         self.transcription_buffer.clear()
         self.wake_command_audio.clear()
@@ -428,7 +432,7 @@ class WakeConversationClient(HomeBrainClient):
         )
         still_active = (
             waiting_for_reply or handler.playback_pending_frames or now < handler.playback_until
-            or self.interruption is not None
+            or self.interruption is not None or self.stop_confirmation is not None
         )
         if handler.command_ready and still_active and now < max(self.reply_deadline, audio_deadline):
             return
@@ -450,47 +454,68 @@ class WakeConversationClient(HomeBrainClient):
             self._restart_transcription()
 
     async def _listen_during_reply(self, pcm: bytes) -> bool:
+        if self.stop_confirmation is not None and self.stop_confirmation.done():
+            stopped = self.stop_confirmation.result()
+            self.stop_confirmation = None
+            if stopped:
+                return await self._apply_interruption(Interruption(b"", True), b"")
         if self.interruption is not None:
             self.following_audio.append_until_full(pcm)
-            if not self.interruption.done():
-                return False
-            interruption = self.interruption.result()
-            self.interruption = None
-            following = self.following_audio.snapshot()
-            self.following_audio.clear()
-            if interruption is not None:
-                phrase = self.handler.reply_wake_word
-                await self._stop_reply(ending=interruption.stop)
-                event = asyncio.create_task(
-                    self.emit_event("voice_session_completed", {
-                        "component": "local_interruption",
-                        "message": "stop" if interruption.stop else "new_command",
-                    }),
-                    name="reachy-interruption-event",
-                )
-                self._message_tasks.add(event)
-                event.add_done_callback(self._message_task_done)
-                wake = interruption.wake
-                if wake is not None and wake.phrase is not None:
-                    await self._start_turn(
-                        wake.phrase, wake.trailing + following, acknowledged=True, preroll=wake.preroll
-                    )
-                elif not interruption.stop and phrase is not None:
-                    LOGGER.info("Accepted a spoken interruption for %s", phrase)
-                    await self._start_turn(phrase, interruption.audio + following, acknowledged=False)
-                return True
-            pcm = following
-        candidate = self.verifier.interruption_candidate(pcm, self.command_threshold)
+            if self.interruption.done() and self.stop_confirmation is None:
+                interruption = self.interruption.result()
+                self.interruption = None
+                following = self.following_audio.snapshot()
+                self.following_audio.clear()
+                if interruption is not None:
+                    return await self._apply_interruption(interruption, following)
+        candidate = self.verifier.interruption_candidate(
+            pcm, self.command_threshold, allow_candidate=self.stop_confirmation is None,
+        )
         if candidate is not None:
-            # Keep playback steady while the local recognizer checks the candidate.
+            # Keep checking for stop commands even while a general decode is busy.
             replies = tuple(self.handler.playback_texts)
-            phrases = self.verifier.configured_phrases(self.wake_word) if self.wake_word is not None else ()
-            self.interruption = asyncio.create_task(
+            self.stop_confirmation = asyncio.create_task(
                 asyncio.to_thread(
-                    self.verifier.confirm_interruption, candidate.audio, replies, candidate.complete, phrases
-                )
+                    self.verifier.confirm_spoken_stop, candidate.audio, replies, candidate.complete,
+                ),
+                name="reachy-verify-spoken-stop",
             )
+            if self.interruption is None:
+                phrases = (
+                    self.verifier.configured_phrases(self.wake_word) if self.wake_word is not None else ()
+                )
+                self.interruption = asyncio.create_task(
+                    asyncio.to_thread(
+                        self.verifier.confirm_interruption, candidate.audio, replies, candidate.complete,
+                        phrases,
+                    ),
+                    name="reachy-verify-interruption",
+                )
         return False
+
+    async def _apply_interruption(self, interruption: Interruption, following: bytes) -> bool:
+        phrase = self.handler.reply_wake_word
+        await self._stop_reply(ending=interruption.stop)
+        event = asyncio.create_task(
+            self.emit_event("voice_session_completed", {
+                "component": "local_interruption",
+                "message": "stop" if interruption.stop else "new_command",
+            }),
+            name="reachy-interruption-event",
+        )
+        self._message_tasks.add(event)
+        event.add_done_callback(self._message_task_done)
+        wake = interruption.wake
+        if interruption.stop:
+            LOGGER.info("Stopped playback by voice command")
+        elif wake is not None and wake.phrase is not None:
+            await self._start_turn(
+                wake.phrase, wake.trailing + following, acknowledged=True, preroll=wake.preroll,
+            )
+        elif phrase is not None:
+            LOGGER.info("Accepted a spoken interruption for %s", phrase)
+            await self._start_turn(phrase, interruption.audio + following, acknowledged=False)
+        return True
 
     async def _stop_reply(self, *, ending: bool = True) -> None:
         self.handler.end_turn()
