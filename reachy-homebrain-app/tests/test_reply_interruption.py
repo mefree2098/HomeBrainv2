@@ -1,4 +1,6 @@
+from collections import deque
 from threading import Lock
+from types import SimpleNamespace
 
 import pytest
 
@@ -72,7 +74,6 @@ def test_interruption_probes_overlap_during_sustained_playback():
     assert all(not probe.complete for probe in probes)
     assert all(len(probe.audio) <= MAX_INTERRUPTION_BYTES for probe in probes)
     assert len(probes[-1].audio) > 2 * PCM_BYTES_PER_SECOND
-    assert not verifier.wait_for_silence
 
 
 def test_completed_stop_is_recognized_whilst_background_audio_keeps_vad_open():
@@ -88,6 +89,46 @@ def test_completed_stop_is_recognized_whilst_background_audio_keeps_vad_open():
     assert verifier.confirm_interruption(pcm, ('The phrase was "stop talking".',), complete=False) is None
     words[-1]["end"] = 0.82
     assert verifier.confirm_interruption(pcm, (), complete=False) is None
+
+
+def test_wake_probes_preserve_audio_when_a_confirmation_is_still_running():
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    verifier.history = PcmRingBuffer(3 * PCM_BYTES_PER_SECOND)
+    verifier.recent_levels = deque(maxlen=32)
+    verifier.reset()
+    detector = SimpleNamespace(
+        health=lambda: {"models": ["Hey Anna", "Hey Henry"]},
+        process_pcm=lambda _pcm: [],
+    )
+    voice = b"\x00\x04" * 320
+    silence = bytes(len(voice))
+    probes = []
+    for frame in range(85):
+        candidate = verifier.process(
+            silence if frame % 8 == 0 else voice, detector, allow_candidate=frame < 55 or frame >= 78
+        )
+        if candidate is not None:
+            probes.append(candidate)
+            if len(probes) == 2:
+                assert frame == 78
+    assert len(probes) == 2
+    assert all(not probe.complete and not probe.trained for probe in probes)
+    assert probes[1].audio.startswith(probes[0].audio)
+
+
+@pytest.mark.parametrize("name", ("anna", "henry"))
+def test_early_wake_requires_enough_audio_to_finish_the_name(name):
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    words = [
+        {"word": "hey", "conf": 0.99, "start": 0.1, "end": 0.3},
+        {"word": name, "conf": 0.99, "start": 0.4, "end": 0.75},
+    ]
+    verifier._recognize = lambda *_args: words
+    phrases = ("Hey Anna", "Hey Henry")
+    assert verifier.confirm(phrases, bytes(26_000), complete=False).phrase is None
+    assert verifier.confirm(phrases, bytes(30_000), complete=False).phrase == f"Hey {name.title()}"
+    words[-1]["word"] = "hannah" if name == "anna" else "harry"
+    assert verifier.confirm(phrases, bytes(32_000)).phrase is None
 
 
 def test_verified_wake_phrase_starts_a_fresh_turn_during_a_reply():

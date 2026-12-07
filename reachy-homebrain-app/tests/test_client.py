@@ -224,6 +224,32 @@ async def test_microphone_runtime_gate_starts_stops_and_clears_preroll(config, r
 
 
 @pytest.mark.asyncio
+async def test_a_stalled_microphone_reopens_and_processes_new_frames(config, robot, monkeypatch) -> None:
+    import asyncio
+    import threading
+
+    monkeypatch.setattr("reachy_homebrain.client.MICROPHONE_STALL_SECONDS", 0.025)
+    client, _ = make_client(config, robot)
+    client.authenticated.set()
+    await client._apply_robot_config({"microphoneEnabled": True})
+    robot.media.calls.clear()
+    stop = threading.Event()
+
+    def get_sample():
+        starts = [name for name, _ in robot.media.calls if name == "start_recording"]
+        if len(starts) < 2:
+            return None
+        stop.set()
+        return [0.05] * 320
+
+    monkeypatch.setattr(robot.media, "get_audio_sample", get_sample)
+    await asyncio.wait_for(client._audio_loop(stop), timeout=2.0)
+    transitions = [name for name, _ in robot.media.calls if name in {"start_recording", "stop_recording"}]
+    assert transitions == ["start_recording", "stop_recording", "start_recording", "stop_recording"]
+    assert len(client._pre_roll) == 640
+
+
+@pytest.mark.asyncio
 async def test_robot_command_result_uses_terminal_status_and_canonical_event(config, robot) -> None:
     client, websocket = make_client(config, robot)
     client.authenticated.set()

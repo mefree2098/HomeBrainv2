@@ -226,6 +226,13 @@ class WakeConversationClient(HomeBrainClient):
         if self.verifier is not None:
             self.verifier.reset()
 
+    def _reset_microphone_audio(self) -> None:
+        super()._reset_microphone_audio()
+        self._clear_wake_history()
+        self.wake_monitor_reported = False
+        if self.wake_word is not None and self._accept_wake():
+            self.wake_word.resume()
+
     def _accept_wake(self) -> bool:
         return (
             self.authenticated.is_set()
@@ -255,30 +262,34 @@ class WakeConversationClient(HomeBrainClient):
             or self.handler.playback_pending_frames
         ):
             return
-        if self.wake_candidate is None:
-            generation = self._audio_recording_generation
-            candidate = await asyncio.to_thread(self.verifier.process, pcm, self.wake_word)
-            if generation != self._audio_recording_generation:
-                self._clear_wake_history()
-            elif candidate is not None and self._accept_wake():
-                if self.follow_up is not None and now <= self.follow_up[1]:
-                    self.follow_up_voice = self.follow_up[0]
-                self._confirm_candidate(candidate)
-            return
+        if self.wake_candidate is not None:
+            self.following_audio.append_until_full(pcm)
+            if self.confirmation is not None and self.confirmation.done():
+                confirmed = self.confirmation.result()
+                self.confirmation = None
+                await self._finish_confirmation(confirmed, self.wake_candidate)
+                if confirmed.phrase or self.handler.reply_wake_word is not None or not self._accept_wake():
+                    return
 
-        self.following_audio.append_until_full(pcm)
-        candidate = self.wake_candidate
-        if self.confirmation is None or not self.confirmation.done():
-            return
-        confirmed = self.confirmation.result()
-        self.confirmation = None
-        await self._finish_confirmation(confirmed, candidate)
+        # Continue feeding the detector while confirmation runs. Its next
+        # window needs the audio that followed an incomplete or rejected match.
+        generation = self._audio_recording_generation
+        candidate = await asyncio.to_thread(
+            self.verifier.process, pcm, self.wake_word, allow_candidate=self.wake_candidate is None,
+        )
+        if generation != self._audio_recording_generation:
+            self._clear_wake_history()
+        elif candidate is not None and self.wake_candidate is None and self._accept_wake():
+            if self.follow_up is not None and now <= self.follow_up[1]:
+                self.follow_up_voice = self.follow_up[0]
+            self._confirm_candidate(candidate)
 
     def _confirm_candidate(self, candidate: WakeCandidate) -> None:
         self.wake_candidate = candidate
         self.confirmation = asyncio.create_task(
             asyncio.to_thread(
-                self.verifier.confirm, candidate.phrases, candidate.audio, trained=candidate.trained,
+                self.verifier.confirm, candidate.phrases, candidate.audio,
+                trained=candidate.trained, complete=candidate.complete,
             )
         )
 
@@ -293,7 +304,7 @@ class WakeConversationClient(HomeBrainClient):
                 confirmed.phrase, confirmed.trailing + following_pcm,
                 acknowledged=True, preroll=confirmed.preroll,
             )
-        elif follow_up is not None and not confirmed.rejected_greeting:
+        elif follow_up is not None and candidate.complete and not confirmed.rejected_greeting:
             await self._start_turn(follow_up, candidate.audio + following_pcm, acknowledged=False)
 
     async def _start_turn(self, phrase: str, pcm: bytes, *, acknowledged: bool, preroll: bytes = b"") -> None:
@@ -302,6 +313,7 @@ class WakeConversationClient(HomeBrainClient):
         self.follow_up = None
         self.handler.begin_turn(phrase, follow_up=not acknowledged)
         self.command_threshold = self.verifier.command_threshold()
+        self.verifier.reset()
         self.command_voice_frames = 0
         self.command_quiet_frames = 0
         self.capture_flushed = False

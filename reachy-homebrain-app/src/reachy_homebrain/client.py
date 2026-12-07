@@ -29,6 +29,8 @@ from .version import __version__
 from .wakeword import WakeWordRuntime
 
 LOGGER = logging.getLogger(__name__)
+MICROPHONE_STALL_SECONDS = 3.0
+MICROPHONE_RETRY_SECONDS = 10.0
 
 
 class AuthenticationRejected(RuntimeError):
@@ -800,6 +802,8 @@ class HomeBrainClient:
 
         with self._audio_recording_lock:
             media = getattr(self.robot, "media", None)
+            if generation is not None and generation != self._audio_recording_generation:
+                return False
             if enabled:
                 if (
                     generation != self._audio_recording_generation
@@ -1127,6 +1131,9 @@ class HomeBrainClient:
         sample_rate = int(sample_rate_getter()) if callable(sample_rate_getter) else 16_000
         if sample_rate != 16_000:
             raise AudioFormatError(f"Reachy input rate {sample_rate} Hz is unsupported; expected 16000 Hz")
+        recording_generation = None
+        last_audio_at = next_recovery_at = 0.0
+        recovering = False
         try:
             while not stop_event.is_set() and not self._closed:
                 microphone_enabled = (
@@ -1138,6 +1145,7 @@ class HomeBrainClient:
                 if not microphone_enabled:
                     self._pre_roll.clear()
                     self._audio_session = None
+                    recording_generation = None
                     await asyncio.sleep(0.01)
                     continue
                 generation = self._audio_recording_generation
@@ -1145,17 +1153,32 @@ class HomeBrainClient:
                     await asyncio.sleep(0.01)
                     continue
                 sample = get_sample()
+                now = time.monotonic()
+                if recording_generation != generation:
+                    recording_generation = generation
+                    last_audio_at = next_recovery_at = now
+                    recovering = False
+                pcm = b""
                 if sample is not None:
                     try:
                         pcm = float_audio_to_pcm16_mono(sample, input_sample_rate=sample_rate)
                     except AudioFormatError:
                         self.stats["errors"] += 1
-                        await asyncio.sleep(0.01)
-                        continue
+                if pcm:
+                    if recovering:
+                        LOGGER.info("Reachy microphone audio resumed")
+                        recovering = False
+                    last_audio_at = now
                     await self._on_pcm(pcm)
+                elif now - last_audio_at >= MICROPHONE_STALL_SECONDS and now >= next_recovery_at:
+                    if await self._set_audio_recording(False, generation=generation):
+                        LOGGER.warning("Reachy microphone audio stalled. Reopening the SDK capture stream.")
+                        self._reset_microphone_audio()
+                        recovering = True
+                    next_recovery_at = now + MICROPHONE_RETRY_SECONDS
                 if self._audio_session is not None and time.monotonic() >= self._audio_session.deadline:
                     await self._finish_audio_session()
-                if sample is None:
+                if not pcm:
                     await asyncio.sleep(0.01)
                 else:
                     await asyncio.sleep(0)
@@ -1166,6 +1189,9 @@ class HomeBrainClient:
             if self._audio_recording_active:
                 with contextlib.suppress(Exception):
                     await self._set_audio_recording(False)
+
+    def _reset_microphone_audio(self) -> None:
+        self._pre_roll.clear()
 
     async def _on_pcm(self, pcm: bytes) -> None:
         self._pre_roll.append(pcm)
