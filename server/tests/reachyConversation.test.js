@@ -264,12 +264,14 @@ test('indoor voice questions use the selected monitor or requested room and keep
   await localModel.answerQuestion('And the humidity?', settings, { ...options, history: [{ role: 'user', content: question }] });
   await localModel.answerQuestion('How cold is the theater?', settings, options);
   await localModel.answerQuestion('What is the temperature in the garage?', settings, options);
-  const [home, humidity, theater, missing] = chat.mock.calls.map(call => call.arguments[0][0].content);
+  await localModel.answerQuestion(question, settings, { connection, includeHomeContext: true });
+  const [home, humidity, theater, missing, preview] = chat.mock.calls.map(call => call.arguments[0][0].content);
   assert.match(home, /Living Room Atmosphere.*"current":true,"temperatureF":77\.1/);
   assert.doesNotMatch(home, /internal-id/);
   assert.match(humidity, /"humidityPct":38/);
   assert.match(theater, /"temperatureF":66\.2.*"setpointF":70/);
   assert.match(missing, /"requestedRoom":"garage","readings":\[\]/);
+  assert.match(preview, /Living Room Atmosphere.*"temperatureF":77\.1.*"humidityPct":38/);
   assert.equal(outdoor.mock.callCount(), 0);
   for (const call of chat.mock.calls) assert.deepEqual(call.arguments[3].tools, []);
 

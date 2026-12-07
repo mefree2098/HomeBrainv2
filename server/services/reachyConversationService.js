@@ -331,7 +331,7 @@ function nativeTools(device) {
           'Pass a room or sensor name for a specific location. A thermostat reading can include its measured temperature and target setpoint.',
         parameters: {
           type: 'object', additionalProperties: false,
-          properties: { room: { type: 'string', maxLength: 120 }, thermostat: { type: 'boolean' } }
+          properties: { room: { type: 'string', maxLength: 120 } }
         }
       }
     },

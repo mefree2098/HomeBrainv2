@@ -71,11 +71,11 @@ async function thermostatReadings() {
 async function getIndoorClimate({ room, thermostat = false } = {}) {
   const requested = normal(room);
   const selected = thermostat ? null : reading(await indoorClimate.getLatestSnapshot().catch(() => null));
-  if (selected?.current && !requested) return { readings: [selected] };
+  if (selected && !requested) return { readings: [selected] };
 
   const [nodes, thermostats] = await Promise.all([
     thermostat ? [] : indoorClimate.listClimateSensors().catch(() => []),
-    thermostat || requested || !selected?.current ? thermostatReadings().catch(() => []) : []
+    thermostatReadings().catch(() => [])
   ]);
   const candidates = [
     selected,
