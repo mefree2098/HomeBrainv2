@@ -30,18 +30,31 @@ const actions = {
 };
 const text = value => typeof value === 'string' ? value.trim() : '';
 const settingsFor = device => device.settings?.reachy?.conversation || {};
-const cameraQuestions = [
-  /^(?:and )?(?:what|who) (?:can|do) you see\b(?:[.!?]|$| (?:right now|now|here|around you|in front of you|in (?:this|the) room|through your camera)\b)/,
-  /^(?:can|could|do) you see (?:me|this|that|anything)\b/,
+const cameraRequestIntro = /^(?:(?:and|okay|ok|please)[, ]+)*(?:(?:(?:can|could|would|will) you (?:please )?)?(?:tell(?: me)?|show me)[,: ]+)?/;
+const cameraObservation = /^(?:what|who) (?:(?:(?:can|could|do) you|you(?: (?:can|could))?) (?:(?:actually|currently|really) )?see|(?:are you|you are|you're) (?:(?:actually|currently|really) )?(?:seeing|looking at|able to see))\b/;
+const cameraVisibility = /^(?:can|could|do) you (?:(?:actually|currently|really|still) )?see(?: (?:me|this|that|anything|my (?:face|hands?|shirt)))?\b/;
+const currentView = /^(?:[.!?,]|$| (?:(?:standing|sitting) )?(?:right now|now|here|at the moment|around (?:you|(?:this|the) room)|(?:right |directly )?in front of you|in (?:this|the) room|through (?:your|the) camera|when you look (?:around|at me))\b)/;
+const cameraRequests = [
+  /^(?:what|who)(?:'s| is) (?:(?:right |directly )?in front of you|around you|in (?:your view|the room with you))\b/,
   /^how many .{1,70} (?:can|do) you see\b/,
-  /^(?:(?:can|could|would) you )?(?:use your camera|look through (?:your|the) camera|describe (?:what you see|your view|what(?:'s| is) in front of you))\b/,
-  /^(?:what colou?r (?:is my shirt|am i wearing)|how many fingers am i holding up)\b/
+  /^(?:use your camera|look (?:at me|through (?:your|the) camera))\b/,
+  /^describe (?:what (?:you see|you're seeing|you are seeing|you can see)|your (?:camera )?view|what(?:'s| is) in front of you|this room|the room around you)\b/,
+  /^look around(?: (?:you|(?:the|this) room))?(?=[.!?,]|$| (?:and|then)\b)/
 ];
-const remoteView = /\bonline\b|\b(?:on|in|from) (?:the |this |that )?(?:internet|web|website|webpage|page|chat|photo|video)\b/;
+const cameraSubject = /^(?:what colou?r (?:is my shirt|am i wearing)|what am i (?:wearing|holding)|how many fingers am i holding up)\b/;
+const remoteView = /\bonline\b|\b(?:on|in|from|through) (?:the |this |that |my |your |our )?(?:internet|web|websites?|webpages?|pages?|chat|photos?|videos?|images?|screens?)\b/;
 
-function asksAboutCamera(question) {
-  const phrase = text(question).toLowerCase().replace(/\s+/g, ' ').replace(/^please /, '');
-  return phrase.length <= 1500 && !remoteView.test(phrase) && cameraQuestions.some(pattern => pattern.test(phrase));
+function asksAboutCamera(question, wakeWord) {
+  let phrase = text(question).toLowerCase().replaceAll('’', "'").replace(/\s+/g, ' ').replace(/^hey, +/, 'hey ');
+  if (wakeWord && phrase.startsWith(wakeWord) && /^[ ,.!?:-]/.test(phrase.slice(wakeWord.length))) {
+    phrase = phrase.slice(wakeWord.length).replace(/^[ ,.!?:-]+/, '');
+  }
+  phrase = phrase.replace(cameraRequestIntro, '');
+  if (phrase.length > 1500 || remoteView.test(phrase)) return false;
+  const request = phrase.replace(/^(?:(?:can|could|would|will) you )?(?:please )?/, '');
+  const observation = cameraObservation.exec(phrase) || cameraVisibility.exec(phrase) || cameraSubject.exec(phrase);
+  return cameraRequests.some(pattern => pattern.test(request))
+    || Boolean(observation && currentView.test(phrase.slice(observation[0].length)));
 }
 
 function allowsOnDemandVision(device) {
@@ -339,6 +352,7 @@ async function invoke(device, input, options = {}) {
   }
   const operation = input.operation;
   let output;
+  let answerMode;
   if (operation === 'ask') {
     const wakeWord = text(options.wakeWord).toLowerCase();
     const safeSettings = device.settings?.reachy?.safeSettings;
@@ -351,7 +365,8 @@ async function invoke(device, input, options = {}) {
     const modelScope = String(settings.address || '') + '\0' + String(settings.model || '');
     const history = wakeWord && previous?.wakeWord === wakeWord && previous.modelScope === modelScope
       && previous.contextUntil > Date.now() ? previous.history : [];
-    output = asksAboutCamera(input.question)
+    answerMode = asksAboutCamera(input.question, wakeWord) ? 'camera' : 'text';
+    output = answerMode === 'camera'
       ? await describeCameraView(device, input.question, settings, options.signal)
       : await localModel.answerQuestion(input.question, settings, {
         ...options, history, voice: true, registeredTools: nativeTools(device)
@@ -398,7 +413,10 @@ async function invoke(device, input, options = {}) {
   }
   void eventStreamService.publishSafe({
     type: 'reachy.conversation_tool', source: 'reachy', category: 'robot',
-    payload: { deviceId: id(device), operation, kind: input.kind || null, count: output.count ?? null, state: output.state || null }
+    payload: {
+      deviceId: id(device), operation, kind: input.kind || null, count: output.count ?? null,
+      state: output.state || null, ...(answerMode ? { answerMode } : {})
+    }
   });
   return output;
 }
