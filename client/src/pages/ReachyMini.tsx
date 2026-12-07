@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BatteryWarning,
   Bot,
   Camera,
   Check,
@@ -550,6 +551,7 @@ export default function ReachyMini() {
     [devices, selectedId]
   )
   const actualSelectedId = selectedDevice ? getReachyMiniDeviceId(selectedDevice) : ""
+  const logsOpen = showLogs && Boolean(actualSelectedId)
   const runtime = getRuntime(selectedDevice)
   const online = isDeviceOnline(selectedDevice)
   const capabilities = getReachyMiniCapabilities(selectedDevice)
@@ -980,6 +982,16 @@ export default function ReachyMini() {
         </div>
         <div className="flex flex-wrap gap-2">
           <Button
+            variant={logsOpen ? "secondary" : "outline"}
+            className="gap-2"
+            disabled={!actualSelectedId}
+            aria-expanded={logsOpen}
+            aria-controls={logsOpen ? "reachy-live-logs" : undefined}
+            onClick={() => setShowLogs(current => !current)}
+          >
+            <ScrollText className="h-4 w-4" /> {logsOpen ? "Hide live logs" : "Live logs"}
+          </Button>
+          <Button
             variant="outline"
             className="gap-2"
             disabled={refreshing}
@@ -1001,6 +1013,8 @@ export default function ReachyMini() {
           </Button>
         </div>
       </div>
+
+      {logsOpen && selectedDevice ? <ReachyLiveLogs key={actualSelectedId} deviceId={actualSelectedId} name={selectedDevice.name} /> : null}
 
       <ProvisionDialog open={setupOpen} onOpenChange={setSetupOpen} onCreated={handleCreated} />
       <BootstrapDialog
@@ -1311,20 +1325,10 @@ export default function ReachyMini() {
                   <Button variant="outline" size="sm" className="gap-2" onClick={() => refreshSelectedDevice({ notify: true })}>
                     <RefreshCw className="h-3.5 w-3.5" /> Live status
                   </Button>
-                  <Button
-                    variant={showLogs ? "secondary" : "outline"}
-                    size="sm"
-                    className="gap-2"
-                    aria-expanded={showLogs}
-                    aria-controls={showLogs ? "reachy-live-logs" : undefined}
-                    onClick={() => setShowLogs(current => !current)}
-                  >
-                    <ScrollText className="h-3.5 w-3.5" /> {showLogs ? "Hide live logs" : "Live logs"}
-                  </Button>
                 </div>
               </div>
 
-              <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
                 {[
                   { icon: Cpu, label: "Robot software", value: robotSoftware },
                   { icon: AppWindow, label: "Active app", value: activeApp },
@@ -1338,6 +1342,13 @@ export default function ReachyMini() {
                     <p className="mt-1 truncate text-sm font-medium capitalize" title={String(value)}>{value}</p>
                   </div>
                 ))}
+                <div className="rounded-xl border border-border/60 bg-background/60 p-3">
+                  <div className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground">
+                    <BatteryWarning className="h-3.5 w-3.5 text-cyan-500" /> Battery
+                  </div>
+                  <p className="mt-1 text-sm font-medium">Level unavailable</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Check Reachy’s LED for low battery.</p>
+                </div>
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -1351,8 +1362,6 @@ export default function ReachyMini() {
               </div>
             </CardContent>
           </Card>
-
-          {showLogs ? <ReachyLiveLogs key={actualSelectedId} deviceId={actualSelectedId} name={selectedDevice.name} /> : null}
 
           {!online ? (
             <Alert className="border-amber-500/25 bg-amber-500/10">
@@ -1964,7 +1973,11 @@ export default function ReachyMini() {
                 </CardContent>
               </Card>
 
-              <ReachyConversationSettingsCard key={actualSelectedId} deviceId={actualSelectedId} />
+              <ReachyConversationSettingsCard
+                key={actualSelectedId}
+                deviceId={actualSelectedId}
+                supportedWakeWords={selectedDevice.supportedWakeWords}
+              />
 
               <Card className="border-red-500/20 bg-red-500/[0.04]">
                 <CardHeader>

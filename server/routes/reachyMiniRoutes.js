@@ -718,7 +718,8 @@ router.get('/:deviceId/conversation/latest', readRateLimit, admin, (req, res) =>
 router.post('/:deviceId/conversation/preview', conversationRateLimit, admin, (req, res) =>
   conversationReply(req, res, async (options) => {
     const device = await reachyMiniService.getRobot(req.params.deviceId);
-    const settings = reachyConversationService.settingsFor(device);
+    const wakeWord = reachyConversationService.wakeWordFor(device, req.body?.wakeWord);
+    const settings = reachyConversationService.settingsFor(device, wakeWord);
     const question = text(req.body?.question);
     const history = usableHistory(req.body?.history);
     const hasAttachments = Boolean(req.body?.attachments?.length || req.body?.useLibrary);
@@ -745,7 +746,7 @@ router.post('/:deviceId/conversation/preview', conversationRateLimit, admin, (re
     }
     const result = await reachyLocalModelService.answerQuestion(question, modelOverride ? { ...settings, model: modelOverride } : settings, {
       ...options, history, connection, hasAttachments, content: prepared.content, schema: req.body?.schema,
-      bodyPrompt: reachyConversationService.previewBodyPrompt(device),
+      bodyPrompt: reachyConversationService.previewBodyPrompt(device, wakeWord),
       includeHomeContext: !hasAttachments && !req.body?.schema,
       attachmentSearchAllowed: req.body?.allowAttachmentSearch === true && connection?.settings.allowAttachmentSearch && !req.body.useLibrary,
       registeredTools: settings.enabled ? reachyConversationService.nativeTools(device) : []

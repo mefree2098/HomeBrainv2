@@ -6,6 +6,7 @@ const Device = require('../models/Device');
 const DeviceGroup = require('../models/DeviceGroup');
 const Scene = require('../models/Scene');
 const Workflow = require('../models/Workflow');
+const VoiceDevice = require('../models/VoiceDevice');
 const Receipt = require('../models/ReachyConversationCommand');
 const devices = require('../services/deviceService');
 const events = require('../services/eventStreamService');
@@ -45,19 +46,64 @@ test('real-time speech uses the active voice for an enrolled full wake phrase', 
   assert.equal(stream.mock.callCount(), 2);
 });
 
-test('voice follow-ups carry recent context for the same robot, model, and wake phrase', async (t) => {
+test('saved wake personalities follow the confirmed wake phrase and its conversation history', async (t) => {
   const device = {
     _id: 'voice-context-fixture', supportedWakeWords: ['Hey Anna', 'Hey Henry'],
-    settings: { reachy: { conversation: { enabled: true, address: 'http://127.0.0.1:8000', model: 'fixture' } } }
+    settings: { reachy: { conversation: {
+      enabled: true, address: 'http://127.0.0.1:8000', model: 'fixture', systemPrompt: 'Default tone.',
+      wakeWordPrompts: { 'hey anna': 'Anna tone.', 'hey henry': 'Henry tone.' }
+    } } }
   };
   const answer = t.mock.method(localModel, 'answerQuestion', async question => ({ modelConfigured: true, answer: 'About ' + question }));
   await conversation.invoke(device, { operation: 'ask', question: 'Quartz' }, { wakeWord: 'Hey Anna' });
   await conversation.invoke(device, { operation: 'ask', question: 'Where is it found?' }, { wakeWord: 'Hey Anna' });
-  await conversation.invoke(device, { operation: 'ask', question: 'What were we discussing?' }, { wakeWord: 'Hey Henry' });
+  await conversation.invoke(device, { operation: 'ask', question: 'What were we discussing?' }, { wakeWord: ' HEY HENRY ' });
+  assert.deepEqual(answer.mock.calls.map(call => call.arguments[1].systemPrompt), [
+    'Anna tone.', 'Anna tone.', 'Henry tone.'
+  ]);
   assert.deepEqual(answer.mock.calls[1].arguments[2].history, [
     { role: 'user', content: 'Quartz' }, { role: 'assistant', content: 'About Quartz' }
   ]);
   assert.deepEqual(answer.mock.calls[2].arguments[2].history, []);
+
+  delete device.settings.reachy.conversation.wakeWordPrompts['hey henry'];
+  await conversation.invoke(device, { operation: 'ask', question: 'Tell me more.' }, { wakeWord: 'Hey Henry' });
+  await conversation.invoke(device, { operation: 'ask', question: 'Hello.' });
+  assert.deepEqual(answer.mock.calls.slice(3).map(call => call.arguments[1].systemPrompt), ['Default tone.', 'Default tone.']);
+  assert.deepEqual(answer.mock.calls[3].arguments[2].history, []);
+  await assert.rejects(conversation.invoke(device, { operation: 'ask', question: 'Hello.' }, { wakeWord: 'Hey Hannah' }), { status: 403 });
+});
+
+test('wake personality settings preserve the default and validate enrolled phrases', async (t) => {
+  const device = {
+    _id: 'personality-settings-fixture', supportedWakeWords: ['Hey Anna', 'Hey Henry'],
+    settings: { reachy: { conversation: { enabled: true, systemPrompt: 'Existing default.' } } }
+  };
+  const update = t.mock.method(VoiceDevice, 'updateOne', async (_filter, change) => {
+    device.settings.reachy.conversation = change.$set['settings.reachy.conversation'];
+    return { matchedCount: 1 };
+  });
+  const saved = await conversation.saveSettings(device, { wakeWordPrompts: {
+    'HEY ANNA': ' Warm and approachable. ', 'Hey Henry': ' Direct and concise. '
+  } });
+  assert.equal(saved.systemPrompt, 'Existing default.');
+  assert.deepEqual(saved.wakeWordPrompts, {
+    'hey anna': 'Warm and approachable.', 'hey henry': 'Direct and concise.'
+  });
+  assert.deepEqual(
+    (await conversation.saveSettings(device, { systemPrompt: 'Updated default.' })).wakeWordPrompts,
+    saved.wakeWordPrompts
+  );
+  const cleared = await conversation.saveSettings(device, { wakeWordPrompts: { 'Hey Henry': '' } });
+  assert.deepEqual(cleared.wakeWordPrompts, { 'hey anna': 'Warm and approachable.' });
+  assert.equal(cleared.systemPrompt, 'Updated default.');
+  for (const wakeWordPrompts of [
+    ['Not a phrase map'], { 'Hey Hannah': 'Unknown.' }, { 'Hey Anna': 'a'.repeat(4001) },
+    { 'Hey Anna': 'One.', 'hey anna': 'Two.' }
+  ]) {
+    await assert.rejects(conversation.saveSettings(device, { wakeWordPrompts }), { status: 400 });
+  }
+  assert.equal(update.mock.callCount(), 3);
 });
 
 test('a paired movement turn grounds the local model and actuates only the current robot once', async (t) => {
@@ -70,7 +116,7 @@ test('a paired movement turn grounds the local model and actuates only the curre
       capabilityMetadata: { actions: ['play_move', 'look', 'set_antennas', 'set_body_yaw'] },
       conversation: {
         enabled: true, provider: 'omlx', address: 'http://127.0.0.1:8000',
-        model: 'fixture', systemPrompt: 'Speak warmly.'
+        model: 'fixture', systemPrompt: 'Speak warmly.', wakeWordPrompts: { 'hey henry': 'Use dry humor.' }
       }
     } }
   };
@@ -111,7 +157,8 @@ test('a paired movement turn grounds the local model and actuates only the curre
   assert.match(messages[0].content, /head directions left, right/);
   assert.match(messages[0].content, /daemon 1\.15\.1, SDK 1\.15\.1/);
   assert.match(messages[0].content, /active wake voice name for this turn is "Henry"/);
-  assert.match(messages[0].content, /Speak warmly\./);
+  assert.match(messages[0].content, /Use dry humor\./);
+  assert.doesNotMatch(messages[0].content, /Speak warmly\./);
   assert.match(chat.mock.calls[1].arguments[0].find(message => message.tool_call_id === 'first').content, /completed/);
   assert.equal(device.settings.reachy.conversation.systemPrompt, 'Speak warmly.');
 
@@ -141,7 +188,10 @@ test('a camera question uses one authorized snapshot and the loaded vision model
     _id: deviceId,
     supportedWakeWords: ['Hey Anna'],
     settings: { reachy: {
-      conversation: { enabled: true, provider: 'omlx', model: 'gemma-text', systemPrompt: 'Be warm.' },
+      conversation: {
+        enabled: true, provider: 'omlx', model: 'gemma-text', systemPrompt: 'Be warm.',
+        wakeWordPrompts: { 'hey anna': 'Describe things whimsically.' }
+      },
       safeSettings: { cameraEnabled: true, snapshotEnabled: true, visionMode: 'on_demand' }
     } }
   };
@@ -181,7 +231,8 @@ test('a camera question uses one authorized snapshot and the loaded vision model
   assert.deepEqual(remove.mock.calls[0].arguments, [snapshotId]);
   const [messages, modelSettings, , options] = chat.mock.calls[0].arguments;
   assert.match(messages[0].content, /physical Reachy Mini Wireless/);
-  assert.match(messages[0].content, /Be warm\./);
+  assert.match(messages[0].content, /Describe things whimsically\./);
+  assert.doesNotMatch(messages[0].content, /Be warm\./);
   assert.deepEqual(messages[1].content[0], { type: 'text', text: 'What can you see right now?' });
   assert.equal(messages[1].content[1].image_url.url, 'data:image/jpeg;base64,' + jpeg.toString('base64'));
   assert.equal(options.stream, undefined);

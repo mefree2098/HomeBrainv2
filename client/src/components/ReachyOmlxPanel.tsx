@@ -8,6 +8,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 
 const typeLabels: Record<string, string> = {
@@ -278,10 +279,11 @@ function ResearchActivity({ entries }: { entries: ReachyResearchActivity[] }) {
   )
 }
 
-export function ReachyOmlxPreview({ deviceId, config, capabilities, modelId }: {
-  deviceId: string; config: OmlxSettings; capabilities: OmlxCapabilities; modelId: string
+export function ReachyOmlxPreview({ deviceId, config, capabilities, modelId, wakeWords }: {
+  deviceId: string; config: OmlxSettings; capabilities: OmlxCapabilities; modelId: string; wakeWords: string[]
 }) {
   const [question, setQuestion] = useState("")
+  const [personality, setPersonality] = useState("default")
   const [files, setFiles] = useState<File[]>([])
   const [imageUrl, setImageUrl] = useState("")
   const [schema, setSchema] = useState("")
@@ -319,6 +321,7 @@ export function ReachyOmlxPreview({ deviceId, config, capabilities, modelId }: {
       if (imageUrl.trim()) attachments.push({ url: imageUrl.trim() })
       const answer = await previewReachyConversation(deviceId, {
         question: question.trim(), history, attachments, useLibrary, allowAttachmentSearch,
+        wakeWord: personality === "default" ? undefined : personality,
         schema: schema.trim() ? JSON.parse(schema) : undefined
       }, controller.signal, setPartial, entry => setActivity(previous => [...previous, entry]))
       setResult(answer)
@@ -348,6 +351,26 @@ export function ReachyOmlxPreview({ deviceId, config, capabilities, modelId }: {
   return (
     <section className="grid gap-3 border-t pt-4" aria-label="oMLX answer preview">
       <h3 className="text-sm font-medium">Try the local assistant</h3>
+      {wakeWords.length > 0 && (
+        <div className="space-y-2">
+          <Label htmlFor="reachy-preview-personality">Saved personality</Label>
+          <Select value={personality} disabled={working} onValueChange={value => {
+            setPersonality(value)
+            setHistory([])
+            setResult(null)
+            setPartial("")
+            setActivity([])
+            setStatus("")
+            setError("")
+          }}>
+            <SelectTrigger id="reachy-preview-personality"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="default">Default</SelectItem>
+              {wakeWords.map(phrase => <SelectItem key={phrase} value={phrase}>{phrase}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
       <Label htmlFor="reachy-research-question">Question</Label>
       <Textarea id="reachy-research-question" value={question} maxLength={8000} rows={3}
         onChange={event => setQuestion(event.target.value)} disabled={working} />

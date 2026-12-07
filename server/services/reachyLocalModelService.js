@@ -135,15 +135,44 @@ function publicSettings(settings = {}) {
     provider: settings.provider || '',
     model: settings.model || '',
     systemPrompt: settings.systemPrompt || '',
+    wakeWordPrompts: settings.wakeWordPrompts || {},
     pinSaved: Boolean(settings.pinRef),
     realtimeVoiceProfileId: settings.realtimeVoiceProfileId || '',
     omlx: native.settingsFor(settings.omlx)
   };
 }
 
-async function prepareSettings(current, input) {
+function personalityPrompt(value) {
+  if (typeof value !== 'string' || value.length > 4000) {
+    throw problem(400, 'Use a personality prompt of up to 4,000 characters.');
+  }
+  return value.trim();
+}
+
+function updateWakeWordPrompts(current, updates, supportedWakeWords) {
+  if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+    throw problem(400, 'Provide a personality prompt for each selected wake phrase.');
+  }
+  const supported = new Set((supportedWakeWords || []).map(phrase => text(phrase).toLowerCase())
+    .filter(phrase => phrase.startsWith('hey ')));
+  const prompts = Object.fromEntries(Object.entries(current || {}).filter(([phrase]) => supported.has(phrase)));
+  const seen = new Set();
+  for (const [phrase, value] of Object.entries(updates)) {
+    const key = text(phrase).toLowerCase();
+    if (!supported.has(key) || seen.has(key)) {
+      throw problem(400, 'Choose each configured Reachy wake phrase once.');
+    }
+    seen.add(key);
+    const prompt = personalityPrompt(value);
+    if (prompt) prompts[key] = prompt;
+    else delete prompts[key];
+  }
+  return prompts;
+}
+
+async function prepareSettings(current, input, supportedWakeWords = []) {
   if (!input || typeof input !== 'object' || Array.isArray(input)
-    || Object.keys(input).some(key => !['enabled', 'address', 'pin', 'model', 'systemPrompt', 'realtimeVoiceProfileId', 'omlx'].includes(key))) {
+    || Object.keys(input).some(key => !['enabled', 'address', 'pin', 'model', 'systemPrompt', 'wakeWordPrompts', 'realtimeVoiceProfileId', 'omlx'].includes(key))) {
     throw problem(400, 'Invalid Reachy Conversation settings.');
   }
   const next = { ...current };
@@ -151,11 +180,9 @@ async function prepareSettings(current, input) {
     if (typeof input.enabled !== 'boolean') throw problem(400, 'Enabled must be a boolean.');
     next.enabled = input.enabled;
   }
-  if (Object.hasOwn(input, 'systemPrompt')) {
-    if (typeof input.systemPrompt !== 'string' || input.systemPrompt.length > 4000) {
-      throw problem(400, 'Use a personality prompt of up to 4,000 characters.');
-    }
-    next.systemPrompt = input.systemPrompt.trim();
+  if (Object.hasOwn(input, 'systemPrompt')) next.systemPrompt = personalityPrompt(input.systemPrompt);
+  if (Object.hasOwn(input, 'wakeWordPrompts')) {
+    next.wakeWordPrompts = updateWakeWordPrompts(current.wakeWordPrompts, input.wakeWordPrompts, supportedWakeWords);
   }
   if (Object.hasOwn(input, 'omlx')) next.omlx = native.settingsFor(current.omlx, input.omlx);
   if (Object.hasOwn(input, 'realtimeVoiceProfileId')) {
@@ -253,7 +280,7 @@ async function answerQuestion(question, settings, options = {}) {
         if (!model?.chat) throw problem(409, 'The selected oMLX chat model is unavailable. Refresh the model list.');
         const promptSettings = {
           ...connection.settings,
-          systemPrompt: [connection.settings.systemPrompt, options.bodyPrompt].filter(Boolean).join('\n\n')
+          systemPrompt: [settings.systemPrompt ?? connection.settings.systemPrompt, options.bodyPrompt].filter(Boolean).join('\n\n')
         };
         if (options.motionTool) {
           if (!promptSettings.toolCalling || model.toolCalling === false) {
