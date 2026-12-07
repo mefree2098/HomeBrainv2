@@ -326,6 +326,7 @@ class WakeConversationClient(HomeBrainClient):
         paused = len(voiced) >= 3 and not voiced[-3:].any()
         if paused and not voiced.any():
             self.wake_command_audio.clear()
+            self.wake_command_audio.append(audio[-COMMAND_PRE_ROLL_BYTES:])
             self.wake_command_preroll = b""
             return
         command_started = np.count_nonzero(voiced[1:]) >= 10
@@ -380,6 +381,8 @@ class WakeConversationClient(HomeBrainClient):
         continuing_phrase = (
             handler.reply_wake_word if finished_reply and reply_started_at is not None else None
         )
+        if self.capture_flushed and not handler.command_ready:
+            LOGGER.info("Local speech capture produced no final transcript")
         handler.end_turn()
         self.rearm_at = max(now, handler.playback_until) + ECHO_TAIL_SECONDS
         self._clear_wake_history()
