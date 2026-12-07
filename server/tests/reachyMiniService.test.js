@@ -1064,6 +1064,9 @@ test('a discovered LAN address must match the pairing before any app command', a
   await assert.rejects(service.requestDaemon(device, 'POST', '/api/apps/stop-current-app'), {
     code: 'REACHY_DAEMON_IDENTITY_MISMATCH'
   });
+  await assert.rejects(service.openDaemonLogs(device), {
+    code: 'REACHY_DAEMON_IDENTITY_MISMATCH'
+  });
   assert.deepEqual(requests.at(-1), {
     address: '192.168.1.88', method: 'GET', endpoint: '/api/daemon/hardware-id'
   });

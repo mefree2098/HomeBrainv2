@@ -1,3 +1,4 @@
+import { isAxiosError } from "axios"
 import api from "./api"
 
 export type ReachyMiniConnectionStatus =
@@ -427,6 +428,54 @@ export async function removeReachyFile(id: string, fileId: string) {
   await api.delete(conversationPath(id) + "/library/" + encodeURIComponent(fileId))
 }
 
+async function* readReachyEvents(stream: ReadableStream<Uint8Array>, oversizedMessage: string) {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let pending = ""
+  try {
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) return
+      pending += decoder.decode(chunk.value, { stream: true })
+      if (pending.length > 400_000) throw new Error(oversizedMessage)
+      const events = pending.split("\n\n")
+      pending = events.pop() || ""
+      for (const event of events) {
+        const lines = event.split("\n")
+        const type = lines.find(line => line.startsWith("event: "))?.slice(7)
+        const payload = lines.find(line => line.startsWith("data: "))?.slice(6)
+        if (type && payload) yield { type, entry: JSON.parse(payload) }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+type ReachyDaemonLogEvent = { type: "ready" } | { type: "log"; line: string }
+
+export async function* streamReachyDaemonLogs(id: string, signal: AbortSignal): AsyncGenerator<ReachyDaemonLogEvent> {
+  const { data } = await api.get(`/api/reachy-mini/${encodeURIComponent(id)}/logs/stream`, {
+    signal, adapter: "fetch", responseType: "stream", transformResponse: [value => value],
+    headers: { Accept: "text/event-stream" }
+  }).catch(async (error: unknown) => {
+    const body = isAxiosError(error) ? error.response?.data : undefined
+    if (body instanceof ReadableStream) {
+      const detail = await new Response(body).json().catch(() => null)
+      throw new Error(detail?.message || detail?.error || "Could not open Reachy's live logs.")
+    }
+    throw error
+  })
+  const stream = data as ReadableStream<Uint8Array>
+  if (typeof stream?.getReader !== "function") throw new Error("HomeBrain did not open a log stream.")
+  for await (const { type, entry } of readReachyEvents(stream, "Reachy sent an oversized log update.")) {
+    if (type === "ready") yield { type }
+    if (type === "log" && typeof entry.line === "string") yield { type, line: entry.line }
+    if (type === "disconnected") throw new Error(entry.message || "Reachy's log stream disconnected.")
+  }
+}
+
 export async function previewReachyConversation(
   id: string,
   input: {
@@ -448,45 +497,24 @@ export async function previewReachyConversation(
   })
   const stream = data as ReadableStream<Uint8Array>
   if (typeof stream?.getReader !== "function") throw new Error("The local model did not open a response stream.")
-  const reader = stream.getReader()
-  const decoder = new TextDecoder()
-  let pending = ""
   let answer = ""
-  try {
-    while (true) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      pending += decoder.decode(chunk.value, { stream: true })
-      if (pending.length > 400_000) throw new Error("The local model returned a response that was too large.")
-      const events = pending.split("\n\n")
-      pending = events.pop() || ""
-      for (const event of events) {
-        const lines = event.split("\n")
-        const type = lines.find(line => line.startsWith("event: "))?.slice(7)
-        const payload = lines.find(line => line.startsWith("data: "))?.slice(6)
-        if (!type || !payload) continue
-        const entry = JSON.parse(payload)
-        if (type === "reset") {
-          answer = ""
-          onText(answer)
-        } else if (type === "delta") {
-          answer += entry.text
-          onText(answer)
-        } else if (type === "research") {
-          onResearch(entry)
-        } else if (type === "failed") {
-          throw new Error(entry.message || "The local model could not answer.")
-        } else if (type === "result") {
-          if (!entry.modelConfigured) throw new Error("Save a local model before asking a question.")
-          return entry as ReachyResearchAnswer
-        }
-      }
+  for await (const { type, entry } of readReachyEvents(stream, "The local model returned a response that was too large.")) {
+    if (type === "reset") {
+      answer = ""
+      onText(answer)
+    } else if (type === "delta") {
+      answer += entry.text
+      onText(answer)
+    } else if (type === "research") {
+      onResearch(entry)
+    } else if (type === "failed") {
+      throw new Error(entry.message || "The local model could not answer.")
+    } else if (type === "result") {
+      if (!entry.modelConfigured) throw new Error("Save a local model before asking a question.")
+      return entry as ReachyResearchAnswer
     }
-    throw new Error("The local model disconnected before finishing.")
-  } finally {
-    await reader.cancel().catch(() => {})
-    reader.releaseLock()
   }
+  throw new Error("The local model disconnected before finishing.")
 }
 
 export async function getReachyMiniDevices(): Promise<ReachyMiniDevicesResponse> {

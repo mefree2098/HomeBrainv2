@@ -10,7 +10,7 @@ function watchAuthorization(req, close, options = {}) {
   const check = async () => {
     if (stopped || checking) return;
     checking = true;
-    try { await auth.verifyAccessToken(token); }
+    try { await auth.verifyAccessToken(token, options.allowedRoles); }
     catch { deny(); }
     finally { checking = false; }
   };

@@ -26,6 +26,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ScrollText,
   ShieldAlert,
   ShieldCheck,
   SmilePlus,
@@ -98,6 +99,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/useToast"
 import { cn } from "@/lib/utils"
 import { ReachyConversationSettingsCard } from "@/components/ReachyConversationSettingsCard"
+import { ReachyLiveLogs } from "@/components/ReachyLiveLogs"
 
 const REFRESH_INTERVAL_MS = 15_000
 
@@ -513,6 +515,7 @@ export default function ReachyMini() {
   const navigate = useNavigate()
   const [devices, setDevices] = useState<ReachyMiniDevice[]>([])
   const [selectedId, setSelectedId] = useState("")
+  const [showLogs, setShowLogs] = useState(false)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [deviceLoadError, setDeviceLoadError] = useState("")
@@ -1308,6 +1311,16 @@ export default function ReachyMini() {
                   <Button variant="outline" size="sm" className="gap-2" onClick={() => refreshSelectedDevice({ notify: true })}>
                     <RefreshCw className="h-3.5 w-3.5" /> Live status
                   </Button>
+                  <Button
+                    variant={showLogs ? "secondary" : "outline"}
+                    size="sm"
+                    className="gap-2"
+                    aria-expanded={showLogs}
+                    aria-controls={showLogs ? "reachy-live-logs" : undefined}
+                    onClick={() => setShowLogs(current => !current)}
+                  >
+                    <ScrollText className="h-3.5 w-3.5" /> {showLogs ? "Hide live logs" : "Live logs"}
+                  </Button>
                 </div>
               </div>
 
@@ -1338,6 +1351,8 @@ export default function ReachyMini() {
               </div>
             </CardContent>
           </Card>
+
+          {showLogs ? <ReachyLiveLogs key={actualSelectedId} deviceId={actualSelectedId} name={selectedDevice.name} /> : null}
 
           {!online ? (
             <Alert className="border-amber-500/25 bg-amber-500/10">

@@ -6,10 +6,12 @@ const fsPromises = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { once } = require('node:events');
+const { EventEmitter, once } = require('node:events');
 const express = require('express');
+const jwt = require('jsonwebtoken');
 
 const VoiceDevice = require('../models/VoiceDevice');
+const UserService = require('../services/userService');
 const router = require('../routes/reachyMiniRoutes');
 const packageService = require('../services/reachyMiniPackageService');
 const reachyMiniService = require('../services/reachyMiniService');
@@ -23,6 +25,69 @@ const {
 } = router;
 
 const DEVICE_ID = '507f1f77bcf86cd799439011';
+
+test('Reachy daemon logs are admin-only, streamed live, and close with the viewer', async (t) => {
+  const secret = crypto.randomBytes(32).toString('hex');
+  const previousSecret = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = secret;
+  t.after(() => {
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+  });
+  const user = { _id: DEVICE_ID, role: 'user', isActive: true, platforms: { homebrain: true } };
+  t.mock.method(UserService, 'get', async () => user);
+  const device = { _id: DEVICE_ID, deviceType: 'robot' };
+  const getRobot = t.mock.method(reachyMiniService, 'getRobot', async () => device);
+  const socket = new EventEmitter();
+  socket.close = () => socket.emit('close');
+  const open = t.mock.method(reachyMiniService, 'openDaemonLogs', async () => {
+    setImmediate(() => {
+      socket.emit('open');
+      socket.emit('message', Buffer.from(''), false);
+      socket.emit('message', Buffer.from('Confirmed local wake phrase'), false);
+      socket.emit('message', Buffer.from('deviceToken=example-pairing-secret'), false);
+    });
+    return socket;
+  });
+  const app = express();
+  app.use(router);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise(resolve => server.close(resolve));
+  });
+  const url = `http://127.0.0.1:${server.address().port}/${DEVICE_ID}/logs/stream`;
+  assert.equal((await fetch(url)).status, 401);
+  const token = jwt.sign({ sub: user._id }, secret, { expiresIn: '1h' });
+  const headers = { Cookie: `hbAccessToken=${token}` };
+  assert.equal((await fetch(url, { headers })).status, 403);
+  assert.equal(open.mock.callCount(), 0);
+
+  user.role = 'admin';
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(5_000) });
+  assert.equal(response.headers.get('content-type'), 'text/event-stream');
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.deepEqual(getRobot.mock.calls[0].arguments, [DEVICE_ID]);
+  assert.equal(open.mock.calls[0].arguments[0], device);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let received = '';
+  while (!received.includes('data: {"line":"[Credential field hidden]"}\n\n')) {
+    const chunk = await reader.read();
+    assert.equal(chunk.done, false);
+    received += chunk.value;
+  }
+  assert.match(received, /event: ready/);
+  assert.match(received, /event: log\ndata: \{"line":"Confirmed local wake phrase"\}/);
+  assert.doesNotMatch(received, /example-pairing-secret/);
+  assert.equal(received.match(/event: log/g).length, 2);
+  socket.emit('message', Buffer.from('Playback started'), false);
+  assert.match((await reader.read()).value, /Playback started/);
+
+  const closed = once(socket, 'close', { signal: AbortSignal.timeout(5_000) });
+  await reader.cancel();
+  await closed;
+});
 
 test('paired robots receive streamed PCM replies and invalid tokens never reach ElevenLabs', async (t) => {
   const token = 'fixture-robot-token';
