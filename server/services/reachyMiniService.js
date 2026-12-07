@@ -4,6 +4,7 @@ const axios = require('axios');
 const { execFile } = require('node:child_process');
 const net = require('node:net');
 const { promisify } = require('node:util');
+const WebSocket = require('ws');
 const VoiceDevice = require('../models/VoiceDevice');
 const Device = require('../models/Device');
 const deviceUpdateEmitter = require('./deviceUpdateEmitter');
@@ -802,6 +803,15 @@ function isPrivateReachyAddress(value) {
 
 function companionAddress(reachy) {
   return [reachy.companionLanAddress, reachy.daemonAddress].find(isPrivateReachyAddress) || '';
+}
+
+function lanDaemonOrigin(value) {
+  const address = trimString(value, 100).replace(/^::ffff:/i, '');
+  if (!isPrivateReachyAddress(address) || address.includes('%')) {
+    throw createServiceError('Reachy daemon address is not a private IP literal', 409, 'REACHY_DAEMON_ADDRESS_REJECTED');
+  }
+  const host = net.isIP(address) === 6 ? `[${address}]` : address;
+  return `http://${host}:${REACHY_DAEMON_PORT}`;
 }
 
 function updateAppName(device) {
@@ -2958,6 +2968,20 @@ class ReachyMiniService {
     return this.requestLanDaemon(address, method, endpoint, data, options.signal);
   }
 
+  async openDaemonLogs(device, signal) {
+    const address = companionAddress(getReachySettings(device));
+    const url = new URL('/logs/ws/daemon', lanDaemonOrigin(address));
+    await this.verifyDaemonIdentity(device, address, signal);
+    signal?.throwIfAborted();
+    url.protocol = 'ws:';
+    return new WebSocket(url, {
+      handshakeTimeout: 8_000,
+      maxPayload: 64 * 1024,
+      perMessageDeflate: false,
+      followRedirects: false
+    });
+  }
+
   async verifyDaemonIdentity(device, address, signal) {
     const expected = normalizeUnitId(getReachySettings(device).unitId, { required: true });
     let report;
@@ -2975,14 +2999,9 @@ class ReachyMiniService {
   }
 
   async requestLanDaemon(value, method, endpoint, data, signal) {
-    const address = trimString(value, 100).replace(/^::ffff:/i, '');
-    if (!isPrivateReachyAddress(address) || address.includes('%')) {
-      throw createServiceError('Reachy daemon address is not a private IP literal', 409, 'REACHY_DAEMON_ADDRESS_REJECTED');
-    }
-    const host = net.isIP(address) === 6 ? `[${address}]` : address;
     const response = await axios.request({
       method,
-      url: `http://${host}:${REACHY_DAEMON_PORT}${endpoint}`,
+      url: `${lanDaemonOrigin(value)}${endpoint}`,
       data,
       timeout: 8_000,
       maxRedirects: 0,

@@ -5,7 +5,7 @@ const fsPromises = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
+const { promisify, stripVTControlCharacters } = require('node:util');
 const { pipeline } = require('node:stream/promises');
 const reachyMiniService = require('../services/reachyMiniService');
 const reachyMiniPackageService = require('../services/reachyMiniPackageService');
@@ -17,6 +17,9 @@ const { diagnose } = require('../services/omlxDiagnostics');
 const researchLibrary = require('../services/reachyResearchLibrary');
 const { problem, text } = require('../services/localModelHttp');
 const { requireUser, requireAdmin } = require('./middlewares/auth');
+const { ROLES } = require('../../shared/config/roles');
+const { watchAuthorization } = require('../utils/watchAuthorization');
+const { redactSecrets } = require('../utils/redactSecrets');
 const { validateDeviceAccess } = require('../services/voiceDeviceLifecycleService');
 const { getRequestOrigin, toWebSocketOrigin } = require('../utils/publicOrigin');
 
@@ -365,6 +368,72 @@ async function getRobot(req, res) {
   }
 }
 router.get(['/devices/:deviceId', '/:deviceId'], readRateLimit, user, getRobot);
+
+const logCredentialField = /(?:\b|_)(?:authorization|(?:set[-_])?cookie|(?:api|private)[-_]?key|(?:(?:access|refresh|device|claim|auth)[-_]?)?token|password|passwd|secret)["']?[ \t]*[:=][ \t]*\S|\b(?:bearer|basic)[ \t]+[\w+./=-]{12,}/i;
+
+router.get('/:deviceId/logs/stream', readRateLimit, admin, async (req, res) => {
+  const controller = new AbortController();
+  let socket;
+  let heartbeat;
+  let lastMessageAt = Date.now();
+  let stopWatching;
+  const close = () => {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    clearInterval(heartbeat);
+    stopWatching?.();
+    socket?.close();
+    if (!res.destroyed && !res.writableEnded) res.end();
+  };
+  res.once('close', close);
+  res.once('error', close);
+  stopWatching = watchAuthorization(req, close, { allowedRoles: [ROLES.ADMIN] });
+
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    controller.signal.throwIfAborted();
+    socket = await reachyMiniService.openDaemonLogs(device, controller.signal);
+  } catch (error) {
+    if (!controller.signal.aborted) sendError(res, error, 'Failed to open Reachy logs');
+    return;
+  }
+
+  const write = (frame) => {
+    if (controller.signal.aborted) return;
+    if (res.writableLength > 256 * 1024) { close(); return; }
+    res.write(frame);
+  };
+  const send = (event, data) => write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const disconnected = (message) => {
+    send('disconnected', { message });
+    close();
+  };
+  socket.on('error', () => disconnected('HomeBrain could not connect to the Reachy log stream.'));
+  socket.once('close', () => disconnected('The Reachy log stream disconnected.'));
+  if (controller.signal.aborted) { socket.close(); return; }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-store, no-transform');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  socket.once('open', () => {
+    lastMessageAt = Date.now();
+    send('ready', {});
+  });
+  socket.on('message', (data, isBinary) => {
+    if (isBinary || controller.signal.aborted) return;
+    lastMessageAt = Date.now();
+    const line = stripVTControlCharacters(data.toString()).trim();
+    if (!line) return; // The stock log socket sends empty keepalives.
+    const safeLine = logCredentialField.test(line) ? '[Credential field hidden]' : redactSecrets(line);
+    send('log', { line: safeLine.length > 4096 ? `${safeLine.slice(0, 4096)}…` : safeLine });
+  });
+  heartbeat = setInterval(() => {
+    if (Date.now() - lastMessageAt > 30_000) disconnected('Reachy stopped sending log updates.');
+    else write(': heartbeat\n\n');
+  }, 15_000);
+  heartbeat.unref?.();
+});
 
 async function reissue(req, res) {
   try {
