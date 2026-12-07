@@ -101,10 +101,11 @@ test('a camera question uses one authorized snapshot and the loaded vision model
   assert.deepEqual(remove.mock.calls[0].arguments, [snapshotId]);
   const [messages, modelSettings, , options] = chat.mock.calls[0].arguments;
   assert.match(messages[0].content, /^Be warm\./);
-  assert.equal(messages[1].content[0].image_url.url, 'data:image/jpeg;base64,' + jpeg.toString('base64'));
-  assert.equal(options.stream, false);
+  assert.deepEqual(messages[1].content[0], { type: 'text', text: 'What can you see right now?' });
+  assert.equal(messages[1].content[1].image_url.url, 'data:image/jpeg;base64,' + jpeg.toString('base64'));
+  assert.equal(options.stream, undefined);
   assert.equal(modelSettings.model, 'gemma-vision');
-  assert.deepEqual(modelSettings.generation, { maxTokens: 96, thinking: false });
+  assert.deepEqual(modelSettings.generation, { maxTokens: 256 });
   assert.equal(device.settings.reachy.conversation.model, 'gemma-text');
 
   await conversation.invoke(device, { operation: 'ask', question: 'What can you see on this website?' });
