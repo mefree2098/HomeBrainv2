@@ -5,6 +5,8 @@ const { generatePasswordHash } = require('../utils/password');
 const User = require('../models/User');
 const Device = require('../models/Device');
 const Settings = require('../models/Settings');
+const UserProfile = require('../models/UserProfile');
+const userProfileService = require('../services/userProfileService');
 
 async function main() {
   const uri = process.env.MONGODB_TEST_URI || 'mongodb://127.0.0.1:33337/homebrain_security_fixture';
@@ -31,6 +33,23 @@ async function main() {
     assert.deepEqual(groups.map((g) => g.count), [1, 1]);
     const settings = await Settings.create({});
     assert.ok(await Settings.findById(settings._id).lean());
+
+    // Profiles saved before visibility settings existed still show every lock.
+    const { insertedId: profileId } = await UserProfile.collection.insertOne({ name: 'Dashboard fixture' });
+    assert.equal(await userProfileService.getSecurityVisibleLockIds(profileId), null);
+    await UserProfile.collection.updateOne({ _id: profileId }, { $set: { securityPreferences: null } });
+    await Promise.all([
+      userProfileService.replaceSecurityVisibleSensorIds(profileId, ['sensor-1']),
+      userProfileService.replaceSecurityVisibleLockIds(profileId, [' lock-1 ', 'lock-1', ''])
+    ]);
+    assert.deepEqual(await userProfileService.getSecurityVisibleLockIds(profileId), ['lock-1']);
+    assert.deepEqual(await userProfileService.getSecurityVisibleSensorIds(profileId), ['sensor-1']);
+    await userProfileService.replaceSecurityVisibleLockIds(profileId, []);
+    assert.deepEqual(await userProfileService.getSecurityVisibleLockIds(profileId), []);
+    await userProfileService.replaceSecurityVisibleLockIds(profileId, null);
+    assert.equal(await userProfileService.getSecurityVisibleLockIds(profileId), null);
+    assert.deepEqual(await userProfileService.getSecurityVisibleSensorIds(profileId), ['sensor-1']);
+
     const { PlatformMeasurementService } = require('../services/platformMeasurementService');
     await Device.insertMany(Array.from({ length: 178 }, (_, index) => ({
       name: 'Unrelated ' + index, type: 'light', room: 'Other room'

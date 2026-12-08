@@ -28,19 +28,19 @@ function normalizeProfileName(value) {
   return name;
 }
 
-const normalizeVisibleSensorIds = (sensorIds) => {
-  if (sensorIds === undefined || sensorIds === null) {
+const normalizeVisibleDeviceIds = (deviceIds) => {
+  if (deviceIds === undefined || deviceIds === null) {
     return null;
   }
 
-  if (!Array.isArray(sensorIds)) {
-    throw new Error('Sensor IDs payload must be an array or null');
+  if (!Array.isArray(deviceIds)) {
+    throw new Error('Device IDs payload must be an array or null');
   }
 
   const seen = new Set();
   const normalized = [];
 
-  for (const entry of sensorIds) {
+  for (const entry of deviceIds) {
     if (typeof entry !== 'string') {
       continue;
     }
@@ -56,6 +56,29 @@ const normalizeVisibleSensorIds = (sensorIds) => {
 
   return normalized;
 };
+
+async function replaceSecurityVisibility(profileId, field, deviceIds) {
+  const ids = normalizeVisibleDeviceIds(deviceIds);
+  const update = [{ $set: { updatedAt: new Date() } }];
+
+  if (ids === null) {
+    update.push({ $unset: `securityPreferences.${field}` });
+  } else {
+    update[0].$set.securityPreferences = {
+      $mergeObjects: ['$securityPreferences', { $literal: { [field]: ids } }]
+    };
+  }
+
+  const profile = await UserProfile.findByIdAndUpdate(profileId, update, {
+    updatePipeline: true,
+    projection: '_id'
+  });
+  if (!profile) {
+    throw new Error(`Profile with ID ${profileId} not found`);
+  }
+
+  return ids;
+}
 
 const normalizeAlexaMappings = (mappings) => {
   if (mappings === undefined) {
@@ -809,7 +832,7 @@ class UserProfileService {
         throw new Error(`Profile with ID ${profileId} not found`);
       }
 
-      const storedSensorIds = normalizeVisibleSensorIds(profile.securityPreferences?.visibleSensorIds);
+      const storedSensorIds = normalizeVisibleDeviceIds(profile.securityPreferences?.visibleSensorIds);
       const persistedSensorIds = profile.securityPreferences?.visibleSensorIds;
       const storedValueChanged = (
         (storedSensorIds === null && Array.isArray(persistedSensorIds) && persistedSensorIds.length > 0) ||
@@ -817,13 +840,8 @@ class UserProfileService {
       );
 
       if (storedValueChanged) {
-        if (!profile.securityPreferences) {
-          profile.securityPreferences = {};
-        }
-
         profile.securityPreferences.visibleSensorIds = storedSensorIds ?? undefined;
         profile.updatedAt = Date.now();
-        profile.markModified('securityPreferences');
         await profile.save();
       }
 
@@ -842,31 +860,20 @@ class UserProfileService {
    * @returns {Promise<Array<string> | null>}
    */
   async replaceSecurityVisibleSensorIds(profileId, sensorIds) {
-    try {
-      console.log(`Replacing security visible sensor IDs for profile: ${profileId}`);
+    return replaceSecurityVisibility(profileId, 'visibleSensorIds', sensorIds);
+  }
 
-      const profile = await UserProfile.findById(profileId).select('name securityPreferences updatedAt');
-      if (!profile) {
-        throw new Error(`Profile with ID ${profileId} not found`);
-      }
-
-      const normalizedSensorIds = normalizeVisibleSensorIds(sensorIds);
-
-      if (!profile.securityPreferences) {
-        profile.securityPreferences = {};
-      }
-
-      profile.securityPreferences.visibleSensorIds = normalizedSensorIds ?? undefined;
-      profile.updatedAt = Date.now();
-      profile.markModified('securityPreferences');
-      await profile.save();
-
-      return normalizedSensorIds;
-    } catch (error) {
-      console.error('%s', `Error replacing security visible sensor IDs for profile ${profileId}:`, error.message);
-      console.error('Full error:', error);
-      throw error;
+  async getSecurityVisibleLockIds(profileId) {
+    const profile = await UserProfile.findById(profileId).select('securityPreferences.visibleLockIds').lean();
+    if (!profile) {
+      throw new Error(`Profile with ID ${profileId} not found`);
     }
+
+    return normalizeVisibleDeviceIds(profile.securityPreferences?.visibleLockIds);
+  }
+
+  async replaceSecurityVisibleLockIds(profileId, lockIds) {
+    return replaceSecurityVisibility(profileId, 'visibleLockIds', lockIds);
   }
 
   /**

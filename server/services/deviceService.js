@@ -914,19 +914,19 @@ class DeviceService {
         changed = true;
       }
 
-      const securityPreferences = profile.securityPreferences || {};
-      const visibleSensorIds = Array.isArray(securityPreferences.visibleSensorIds)
-        ? securityPreferences.visibleSensorIds
-        : [];
-      const nextVisibleSensorIds = visibleSensorIds.filter((sensorId) => normalizeIdString(sensorId) !== deviceId);
-      const removedVisibleSensorCount = visibleSensorIds.length - nextVisibleSensorIds.length;
-      if (removedVisibleSensorCount > 0) {
-        profile.securityPreferences = {
-          ...securityPreferences,
-          visibleSensorIds: nextVisibleSensorIds.length > 0 ? nextVisibleSensorIds : undefined
-        };
-        pendingSecurityPreferenceReferencesRemoved += removedVisibleSensorCount;
-        changed = true;
+      for (const field of ['visibleSensorIds', 'visibleLockIds']) {
+        const visibleIds = profile.securityPreferences?.[field];
+        if (!Array.isArray(visibleIds)) {
+          continue;
+        }
+        const remainingIds = visibleIds.filter((id) => normalizeIdString(id) !== deviceId);
+        if (remainingIds.length !== visibleIds.length) {
+          profile.securityPreferences[field] = field === 'visibleSensorIds' && remainingIds.length === 0
+            ? undefined
+            : remainingIds;
+          pendingSecurityPreferenceReferencesRemoved += visibleIds.length - remainingIds.length;
+          changed = true;
+        }
       }
 
       const dashboardCleanup = this.cleanupDashboardViewsForDeletedDevice(profile.dashboardViews || [], deviceId);

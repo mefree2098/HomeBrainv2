@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { isAxiosError } from "axios"
 import {
   AlertTriangle,
   Battery,
@@ -22,7 +23,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
 import { controlDevice } from "@/api/devices"
-import { getSecurityVisibleSensors, updateSecurityVisibleSensors } from "@/api/profiles"
+import { getSecurityVisibleLocks, getSecurityVisibleSensors, updateSecurityVisibleLocks, updateSecurityVisibleSensors } from "@/api/profiles"
 import {
   armSecuritySystem,
   disarmSecuritySystem,
@@ -75,6 +76,11 @@ type DoorLock = {
   isOnline: boolean
   stateLabel: string
   lastSeen: string | null
+}
+
+type DoorLockSelection = {
+  profileId: string
+  lockIds: string[] | null
 }
 
 type SirenOutput = {
@@ -272,6 +278,8 @@ const getSensorSelectionKey = (sensor: SecuritySensor) => (
   sensor.localDeviceId || sensor.zoneDeviceId || sensor.deviceId
 )
 
+const getDoorLockSelectionKey = (doorLock: DoorLock) => doorLock.localDeviceId || doorLock.deviceId
+
 const getSirenSelectionKey = (siren: SirenOutput) => (
   siren.localDeviceId || siren.deviceId || siren.smartThingsDeviceId || ""
 )
@@ -419,6 +427,9 @@ export function SecurityAlarmWidget({
   const [dismissing, setDismissing] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [pendingDoorIds, setPendingDoorIds] = useState<string[]>([])
+  const [doorLockSelection, setDoorLockSelection] = useState<DoorLockSelection | null>(null)
+  const [doorLockDraft, setDoorLockDraft] = useState<DoorLockSelection | null>(null)
+  const [savingDoorLockSelection, setSavingDoorLockSelection] = useState(false)
   const [selectedSensorKeys, setSelectedSensorKeys] = useState<string[] | null>(null)
   const [sensorSelectorOpen, setSensorSelectorOpen] = useState(false)
   const [sirenSelectorOpen, setSirenSelectorOpen] = useState(false)
@@ -534,6 +545,33 @@ export function SecurityAlarmWidget({
     }
 
     void loadSyncedSensorSelection()
+
+    return () => {
+      cancelled = true
+    }
+  }, [profileId, toast])
+
+  useEffect(() => {
+    if (!profileId) {
+      return
+    }
+
+    let cancelled = false
+    void getSecurityVisibleLocks(profileId)
+      .then(({ lockIds }) => {
+        if (!cancelled) {
+          setDoorLockSelection({ profileId, lockIds })
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          toast({
+            title: "Could not load door lock visibility",
+            description: error.message,
+            variant: "destructive"
+          })
+        }
+      })
 
     return () => {
       cancelled = true
@@ -881,6 +919,12 @@ export function SecurityAlarmWidget({
   const isNarrow = compact
   const sensors = Array.isArray(alarmStatus?.sensors) ? alarmStatus.sensors : []
   const doorLocks = Array.isArray(alarmStatus?.doorLocks) ? alarmStatus.doorLocks : []
+  const currentDoorLockSelection = doorLockSelection?.profileId === profileId ? doorLockSelection : null
+  const currentDoorLockDraft = doorLockDraft?.profileId === profileId ? doorLockDraft : null
+  const selectedLockIds = currentDoorLockSelection?.lockIds ?? null
+  const visibleDoorLocks = selectedLockIds === null
+    ? doorLocks
+    : doorLocks.filter((doorLock) => selectedLockIds.includes(getDoorLockSelectionKey(doorLock)))
   const sirenOutputs = Array.isArray(alarmStatus?.sirenOutputs) ? alarmStatus.sirenOutputs : []
   const hasCustomSensorSelection = selectedSensorKeys !== null
   const selectedSensorKeySet = useMemo(() => (
@@ -985,6 +1029,47 @@ export function SecurityAlarmWidget({
       : size === "large"
         ? "max-h-36"
         : "max-h-40"
+
+  const toggleDoorLockVisibility = (doorLock: DoorLock) => {
+    if (!currentDoorLockDraft) {
+      return
+    }
+
+    const allLockIds = doorLocks.map(getDoorLockSelectionKey)
+    const nextLockIds = new Set(currentDoorLockDraft.lockIds ?? allLockIds)
+    const lockId = getDoorLockSelectionKey(doorLock)
+    if (nextLockIds.has(lockId)) {
+      nextLockIds.delete(lockId)
+    } else {
+      nextLockIds.add(lockId)
+    }
+    setDoorLockDraft({
+      ...currentDoorLockDraft,
+      lockIds: allLockIds.every((id) => nextLockIds.has(id)) ? null : [...nextLockIds]
+    })
+  }
+
+  const saveDoorLockVisibility = async () => {
+    if (!currentDoorLockDraft || savingDoorLockSelection) {
+      return
+    }
+
+    setSavingDoorLockSelection(true)
+    try {
+      const { profileId, lockIds } = currentDoorLockDraft
+      const saved = await updateSecurityVisibleLocks(profileId, lockIds)
+      setDoorLockSelection((current) => current?.profileId === profileId ? { profileId, lockIds: saved.lockIds } : current)
+      setDoorLockDraft((draft) => draft === currentDoorLockDraft ? null : draft)
+    } catch (error) {
+      toast({
+        title: "Could not save door lock visibility",
+        description: isAxiosError(error) ? error.response?.data?.message || error.response?.data?.error || error.message : undefined,
+        variant: "destructive"
+      })
+    } finally {
+      setSavingDoorLockSelection(false)
+    }
+  }
 
   const resetSensorSelection = () => {
     setSelectedSensorKeys(null)
@@ -1587,21 +1672,115 @@ export function SecurityAlarmWidget({
                 <p className="mt-1 text-xs text-muted-foreground">Tap a lock tile to toggle locked or unlocked.</p>
               </div>
 
-              {doorLockCount > 0 ? (
-                <span className={securityChipClassName()}>
-                  {lockedDoorCount}/{doorLockCount} locked
-                </span>
-              ) : null}
+              <div className={cn("flex flex-wrap items-center gap-2", isNarrow ? "w-full" : "justify-end")}>
+                {selectedLockIds !== null ? (
+                  <span className={securityChipClassName()}>
+                    {visibleDoorLocks.length}/{doorLocks.length} shown
+                  </span>
+                ) : null}
+                {doorLockCount > 0 ? (
+                  <span className={securityChipClassName()}>
+                    {lockedDoorCount}/{doorLockCount} locked
+                  </span>
+                ) : null}
+                <Popover
+                  open={currentDoorLockDraft !== null}
+                  onOpenChange={(open) => {
+                    if (!savingDoorLockSelection) {
+                      setDoorLockDraft(open ? currentDoorLockSelection : null)
+                    }
+                  }}
+                >
+                  <PopoverTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 gap-1.5 rounded-full border border-white/10 bg-white/10 px-2.5 text-xs text-muted-foreground hover:bg-white/20 dark:bg-slate-950/10 dark:hover:bg-slate-950/20"
+                      aria-label="Edit visible door locks"
+                      disabled={!currentDoorLockSelection}
+                    >
+                      <SlidersHorizontal className="h-4 w-4" />
+                      Edit
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    align="end"
+                    sideOffset={8}
+                    aria-label="Visible door locks"
+                    className="w-80 max-w-[calc(100vw-2rem)] space-y-3 rounded-[1rem] border border-white/10 bg-background/95 p-3 shadow-2xl backdrop-blur"
+                  >
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+                      Visible Door Locks
+                    </p>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-9 w-full justify-start rounded-[0.9rem] border border-white/10 bg-white/10 px-3 text-[11px] text-foreground hover:bg-white/15 dark:bg-slate-950/10 dark:hover:bg-slate-950/20"
+                      onClick={() => setDoorLockDraft((draft) => draft && { ...draft, lockIds: null })}
+                      disabled={savingDoorLockSelection}
+                    >
+                      Show all door locks
+                    </Button>
+
+                    {doorLocks.length > 0 ? (
+                      <div className="max-h-64 space-y-1 overflow-y-auto pr-2">
+                        {[...doorLocks].sort((left, right) => left.name.localeCompare(right.name)).map((doorLock) => {
+                          const lockId = getDoorLockSelectionKey(doorLock)
+                          const checked = currentDoorLockDraft?.lockIds?.includes(lockId) ?? true
+                          return (
+                            <label
+                              key={lockId}
+                              className={cn(
+                                "flex w-full items-center gap-3 rounded-[0.85rem] border px-3 py-2.5 text-left transition-colors",
+                                checked ? "border-cyan-500/25 bg-cyan-500/10" : "border-white/10 bg-white/8 hover:bg-white/12"
+                              )}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleDoorLockVisibility(doorLock)}
+                                disabled={savingDoorLockSelection}
+                                className="h-4 w-4 shrink-0 accent-cyan-600"
+                              />
+                              <span className="min-w-0 flex-1 truncate text-sm font-medium">{doorLock.name}</span>
+                              {doorLock.room ? <span className="max-w-24 truncate text-[10px] text-muted-foreground">{doorLock.room}</span> : null}
+                            </label>
+                          )
+                        })}
+                      </div>
+                    ) : (
+                      <p className="px-3 py-2 text-sm text-muted-foreground">No door locks available.</p>
+                    )}
+
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setDoorLockDraft(null)}
+                        disabled={savingDoorLockSelection}
+                      >
+                        Cancel
+                      </Button>
+                      <Button type="button" size="sm" onClick={saveDoorLockVisibility} disabled={savingDoorLockSelection}>
+                        {savingDoorLockSelection ? "Saving…" : "Save"}
+                      </Button>
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              </div>
             </div>
 
-            {doorLocks.length > 0 ? (
+            {visibleDoorLocks.length > 0 ? (
               <ScrollArea className={doorLockScrollAreaClassName}>
                 <div className={cn(
                   "grid gap-2 pr-3",
                   doorLockGridClassName
                 )}>
-                  {doorLocks.map((doorLock) => {
-                    const rowId = doorLock.localDeviceId || doorLock.deviceId
+                  {visibleDoorLocks.map((doorLock) => {
+                    const rowId = getDoorLockSelectionKey(doorLock)
                     const isPending = rowId ? pendingDoorIds.includes(rowId) : false
                     const canToggle = Boolean(doorLock.localDeviceId && doorLock.isOnline && !isPending)
                     const toggleLabel = doorLock.isLocked ? "unlock" : "lock"
@@ -1652,7 +1831,9 @@ export function SecurityAlarmWidget({
               </ScrollArea>
             ) : (
               <div className="rounded-[1rem] border border-dashed border-white/10 bg-white/10 px-3 py-4 text-sm text-muted-foreground dark:bg-slate-950/10">
-                No door locks found yet. Add lock devices or sync SmartThings to populate this section.
+                {doorLocks.length > 0
+                  ? "No door locks selected. Use Edit to choose which locks appear here."
+                  : "No door locks found yet. Add lock devices or sync SmartThings to populate this section."}
               </div>
             )}
           </div>

@@ -399,6 +399,19 @@ export const updateSecurityVisibleSensors = async (profileId: string, sensorIds:
   }
 }
 
+type SecurityVisibleLocks = { success: boolean; lockIds: string[] | null };
+
+export const getSecurityVisibleLocks = async (profileId: string): Promise<SecurityVisibleLocks> => {
+  const response = await api.get(`/api/profiles/${profileId}/security-visible-locks`);
+  return response.data;
+};
+
+export const updateSecurityVisibleLocks = async (profileId: string, lockIds: string[] | null): Promise<SecurityVisibleLocks> => {
+  const response = await api.put(`/api/profiles/${profileId}/security-visible-locks`, { lockIds });
+  requestCache.delete('user-profiles');
+  return response.data;
+};
+
 // Description: Get voice details by ID
 // Endpoint: GET /api/profiles/voices/:voiceId
 // Request: {}

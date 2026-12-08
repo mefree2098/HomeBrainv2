@@ -949,6 +949,11 @@ struct DashboardView: View {
     @State private var securityVisibleSensorIDs: [String]? = nil
     @State private var securitySensorSelectionProfileId: String? = nil
     @State private var isPresentingSecuritySensorPicker = false
+    @State private var securityVisibleLockIDs: Set<String>?
+    @State private var securityLockSelectionProfileID: String?
+    @State private var securityLockDraftIDs: Set<String>?
+    @State private var isPresentingSecurityLockPicker = false
+    @State private var isSavingSecurityLockSelection = false
     @State private var isPresentingSecuritySirenPicker = false
     @State private var isSavingSecuritySirenSelection = false
     @State private var securityAudioPlayer: AVPlayer?
@@ -1145,6 +1150,18 @@ struct DashboardView: View {
 
     private var securityLockedDoorCount: Int {
         securityDoorLocks.filter(\.isLocked).count
+    }
+
+    private var selectedSecurityLockIDs: Set<String>? {
+        guard previewMode || securityLockSelectionProfileID == effectiveDashboardProfileID else {
+            return nil
+        }
+        return securityVisibleLockIDs
+    }
+
+    private var visibleSecurityDoorLocks: [DashboardSecurityDoorLockItem] {
+        guard let selectedSecurityLockIDs else { return securityDoorLocks }
+        return securityDoorLocks.filter { selectedSecurityLockIDs.contains($0.id) }
     }
 
     private var selectedSecuritySirenOutputs: [DashboardSecuritySirenOutputItem] {
@@ -2516,7 +2533,7 @@ struct DashboardView: View {
                 if stackedHeaders {
                     VStack(alignment: .leading, spacing: 8) {
                         securityDoorLocksHeaderText()
-                        securityDoorLocksHeaderBadge()
+                        securityDoorLocksHeaderControls()
                     }
                 } else {
                     HStack(alignment: .top, spacing: 12) {
@@ -2524,7 +2541,7 @@ struct DashboardView: View {
 
                         Spacer(minLength: 8)
 
-                        securityDoorLocksHeaderBadge()
+                        securityDoorLocksHeaderControls()
                     }
                 }
 
@@ -2535,10 +2552,15 @@ struct DashboardView: View {
                             ? "Add lock devices or sync SmartThings to populate this section."
                             : "Add lock devices to populate this section."
                     )
+                } else if visibleSecurityDoorLocks.isEmpty {
+                    securityEmptyStateRow(
+                        title: "No door locks selected",
+                        subtitle: "Use Edit to choose which locks appear here."
+                    )
                 } else {
                     HBDashboardList(expanded: expandsDashboardLists, maximumHeight: securityDoorLockListHeight(for: widget.size)) {
                         LazyVGrid(columns: securityColumns(availableWidth: insetWidth, minimumWidth: minimumSecurityControlWidth, maximumCount: 4), spacing: 8) {
-                            ForEach(securityDoorLocks) { doorLock in
+                            ForEach(visibleSecurityDoorLocks) { doorLock in
                                 securityDoorLockTile(doorLock, compact: compact)
                             }
                         }
@@ -2658,7 +2680,16 @@ struct DashboardView: View {
     }
 
     @ViewBuilder
-    private func securityDoorLocksHeaderBadge() -> some View {
+    private func securityDoorLocksHeaderBadges() -> some View {
+        if selectedSecurityLockIDs != nil {
+            HBBadge(
+                text: "\(visibleSecurityDoorLocks.count)/\(securityDoorLockCount) shown",
+                foreground: HBPalette.textPrimary,
+                background: HBPalette.panelSoft.opacity(0.9),
+                stroke: HBPalette.panelStrokeStrong
+            )
+            .fixedSize(horizontal: true, vertical: false)
+        }
         if securityDoorLockCount > 0 {
             HBBadge(
                 text: "\(securityLockedDoorCount)/\(securityDoorLockCount) locked",
@@ -2668,6 +2699,119 @@ struct DashboardView: View {
             )
             .fixedSize(horizontal: true, vertical: false)
         }
+    }
+
+    private func securityDoorLocksHeaderControls() -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                securityDoorLocksHeaderBadges()
+                securityLockPickerButton()
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                securityDoorLocksHeaderBadges()
+                securityLockPickerButton()
+            }
+        }
+    }
+
+    private func securityLockPickerButton() -> some View {
+        Button {
+            securityLockDraftIDs = selectedSecurityLockIDs
+            isPresentingSecurityLockPicker = true
+        } label: {
+            Label("Edit", systemImage: "line.3.horizontal.decrease.circle")
+                .font(HBTypography.body(size: 12, weight: .semibold))
+                .foregroundStyle(HBPalette.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(height: 32)
+                .background(HBDeviceSurface(cornerRadius: 12, inset: true))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Edit visible door locks")
+        .disabled(!previewMode && (securityLockSelectionProfileID == nil || securityLockSelectionProfileID != effectiveDashboardProfileID))
+        .popover(isPresented: $isPresentingSecurityLockPicker, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            securityLockPickerCard()
+                .presentationCompactAdaptation(.popover)
+                .interactiveDismissDisabled(isSavingSecurityLockSelection)
+        }
+    }
+
+    private func securityLockPickerCard() -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Visible Door Locks")
+                .font(HBTypography.display(size: 12, weight: .bold))
+                .textCase(.uppercase)
+                .tracking(1.0)
+                .foregroundStyle(HBPalette.textMuted)
+
+            Button("Show all door locks") {
+                securityLockDraftIDs = nil
+            }
+            .buttonStyle(.bordered)
+
+            if securityDoorLocks.isEmpty {
+                Text("No door locks available.")
+                    .font(HBTypography.body(size: 13, weight: .medium))
+                    .foregroundStyle(HBPalette.textSecondary)
+            } else {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(securityDoorLocks.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { lock in
+                            securityLockPickerRow(lock)
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { isPresentingSecurityLockPicker = false }
+                    .buttonStyle(.bordered)
+                Button(isSavingSecurityLockSelection ? "Saving…" : "Save") {
+                    Task { await persistVisibleSecurityLocks() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .disabled(isSavingSecurityLockSelection)
+        .tint(HBPalette.accentBlue)
+        .frame(width: 280, alignment: .leading)
+        .padding(14)
+    }
+
+    private func securityLockPickerRow(_ lock: DashboardSecurityDoorLockItem) -> some View {
+        let isSelected = securityLockDraftIDs?.contains(lock.id) ?? true
+
+        return Button {
+            let allLockIDs = Set(securityDoorLocks.map(\.id))
+            var draft = securityLockDraftIDs ?? allLockIDs
+            if draft.remove(lock.id) == nil {
+                draft.insert(lock.id)
+            }
+            securityLockDraftIDs = allLockIDs.isSubset(of: draft) ? nil : draft
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isSelected ? HBPalette.accentBlue : HBPalette.textMuted)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lock.name)
+                        .font(HBTypography.body(size: 13, weight: .semibold))
+                        .foregroundStyle(HBPalette.textPrimary)
+                    if let room = lock.room {
+                        Text(room)
+                            .font(HBTypography.body(.caption, weight: .medium))
+                            .foregroundStyle(HBPalette.textSecondary)
+                    }
+                }
+                Spacer()
+            }
+            .padding(10)
+            .background(HBDeviceSurface(cornerRadius: 12, inset: true))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var securityAlarmStateKey: String {
@@ -7204,7 +7348,9 @@ struct DashboardView: View {
                 views: dashboardContext.views,
                 current: selectedDashboardViewID
             )
-            await loadVisibleSecuritySensorSelection(profileId: dashboardContext.profileId ?? favoritesContext.profileId)
+            async let sensorSelection: Void = loadVisibleSecuritySensorSelection(profileId: effectiveDashboardProfileID)
+            async let lockSelection: Void = loadVisibleSecurityLockSelection(profileId: effectiveDashboardProfileID)
+            _ = await (sensorSelection, lockSelection)
             dashboardDirty = false
             errorMessage = nil
         } catch {
@@ -8375,6 +8521,43 @@ struct DashboardView: View {
 
         do {
             _ = try await session.apiClient.put("/api/profiles/\(profileId)/security-visible-sensors", body: payload)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadVisibleSecurityLockSelection(profileId: String?) async {
+        guard !previewMode, let profileId, !profileId.isEmpty else { return }
+
+        do {
+            let response = try await session.apiClient.get("/api/profiles/\(profileId)/security-visible-locks")
+            guard profileId == effectiveDashboardProfileID else { return }
+            securityVisibleLockIDs = dashboardStringArray(from: JSON.object(response)["lockIds"]).map { Set($0) }
+            securityLockSelectionProfileID = profileId
+        } catch {
+            // Older hubs do not provide this preference.
+        }
+    }
+
+    private func persistVisibleSecurityLocks() async {
+        if previewMode {
+            securityVisibleLockIDs = securityLockDraftIDs
+            isPresentingSecurityLockPicker = false
+            return
+        }
+
+        guard let profileId = securityLockSelectionProfileID,
+              profileId == effectiveDashboardProfileID, !isSavingSecurityLockSelection else { return }
+
+        isSavingSecurityLockSelection = true
+        defer { isSavingSecurityLockSelection = false }
+        let lockIds = securityLockDraftIDs.map { $0.sorted() as Any } ?? NSNull()
+
+        do {
+            let response = try await session.apiClient.put("/api/profiles/\(profileId)/security-visible-locks", body: ["lockIds": lockIds])
+            guard profileId == effectiveDashboardProfileID else { return }
+            securityVisibleLockIDs = dashboardStringArray(from: JSON.object(response)["lockIds"]).map { Set($0) }
+            isPresentingSecurityLockPicker = false
         } catch {
             errorMessage = error.localizedDescription
         }

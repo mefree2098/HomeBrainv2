@@ -66,7 +66,8 @@ test('deleteDevice removes stale references from dependent HomeBrain records', a
       scenes: ['scene-1']
     },
     securityPreferences: {
-      visibleSensorIds: [deviceId, '507f1f77bcf86cd799439015']
+      visibleSensorIds: [deviceId, '507f1f77bcf86cd799439015'],
+      visibleLockIds: [deviceId]
     },
     dashboardViews: [
       {
@@ -137,7 +138,7 @@ test('deleteDevice removes stale references from dependent HomeBrain records', a
   assert.equal(result.deletionCleanup.securityZonesRemoved, 1);
   assert.equal(result.deletionCleanup.securitySirenOutputsRemoved, 1);
   assert.equal(result.deletionCleanup.favoriteReferencesRemoved, 1);
-  assert.equal(result.deletionCleanup.securityPreferenceReferencesRemoved, 1);
+  assert.equal(result.deletionCleanup.securityPreferenceReferencesRemoved, 2);
   assert.equal(result.deletionCleanup.dashboardWidgetsRemoved, 1);
   assert.equal(result.deletionCleanup.dashboardDeviceReferencesRemoved, 2);
   assert.deepEqual(result.deletionCleanup.cleanupErrors, []);
@@ -147,6 +148,7 @@ test('deleteDevice removes stale references from dependent HomeBrain records', a
   assert.deepEqual(alarm.sirenOutputs.map((output) => output.deviceId), ['507f1f77bcf86cd799439013']);
   assert.deepEqual(profile.favorites.devices, ['507f1f77bcf86cd799439014']);
   assert.deepEqual(profile.securityPreferences.visibleSensorIds, ['507f1f77bcf86cd799439015']);
+  assert.deepEqual(profile.securityPreferences.visibleLockIds, []);
   assert.deepEqual(profile.dashboardViews[0].widgets.map((widget) => widget.id), ['multi-device', 'favorite-devices']);
   assert.deepEqual(profile.dashboardViews[0].widgets[0].settings.deviceIds, ['507f1f77bcf86cd799439016']);
   assert.deepEqual(profile.dashboardViews[0].widgets[1].settings.favoriteDeviceSizes, {
