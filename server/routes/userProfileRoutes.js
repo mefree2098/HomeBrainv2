@@ -599,6 +599,37 @@ router.put('/:id/security-visible-sensors', auth, async (req, res) => {
   }
 });
 
+router.get('/:id/security-visible-locks', auth, async (req, res) => {
+  try {
+    const lockIds = await userProfileService.getSecurityVisibleLockIds(req.params.id);
+    res.json({ success: true, lockIds });
+  } catch (error) {
+    if (error.message.includes('not found')) {
+      return res.status(404).json({ success: false, message: error.message });
+    }
+    console.error('%s', 'Failed to fetch door lock visibility:', error);
+    res.status(500).json({ success: false, message: 'Failed to fetch door lock visibility' });
+  }
+});
+
+router.put('/:id/security-visible-locks', auth, async (req, res) => {
+  const lockIds = req.body?.lockIds;
+  if (lockIds !== null && !Array.isArray(lockIds)) {
+    return res.status(400).json({ success: false, message: 'lockIds is required and must be an array or null' });
+  }
+
+  try {
+    const savedLockIds = await userProfileService.replaceSecurityVisibleLockIds(req.params.id, lockIds);
+    res.json({ success: true, lockIds: savedLockIds });
+  } catch (error) {
+    if (error.message.includes('not found')) {
+      return res.status(404).json({ success: false, message: error.message });
+    }
+    console.error('%s', 'Failed to update door lock visibility:', error);
+    res.status(500).json({ success: false, message: 'Failed to update door lock visibility' });
+  }
+});
+
 /**
  * POST /api/profiles/:id/favorites/devices
  * Add device to profile favorites

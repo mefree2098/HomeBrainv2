@@ -59,7 +59,7 @@ const dashboardViewSchema = new mongoose.Schema({
   versionKey: false,
 });
 
-const normalizeVisibleSensorIds = (value) => {
+const normalizeVisibleDeviceIds = (value) => {
   if (value === undefined || value === null) {
     return undefined;
   }
@@ -92,7 +92,12 @@ const securityPreferencesSchema = new mongoose.Schema({
   visibleSensorIds: {
     type: [String],
     default: undefined,
-    set: normalizeVisibleSensorIds,
+    set: normalizeVisibleDeviceIds,
+  },
+  visibleLockIds: {
+    type: [String],
+    default: undefined,
+    set: normalizeVisibleDeviceIds,
   },
 }, {
   _id: false,
