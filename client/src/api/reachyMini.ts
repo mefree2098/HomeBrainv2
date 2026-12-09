@@ -758,7 +758,7 @@ export interface ReachyHousehold {
 }
 
 function householdPath(id: string) {
-  return `/reachy-mini/${encodeURIComponent(id)}/household`
+  return `/api/reachy-mini/${encodeURIComponent(id)}/household`
 }
 
 export async function getReachyHousehold(id: string, signal?: AbortSignal): Promise<ReachyHousehold> {
