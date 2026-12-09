@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import numpy as np
+import pytest
 
 from reachy_homebrain.conversation.biometrics import Face, align_face, normalized
 from reachy_homebrain.conversation.household import (
@@ -80,7 +81,8 @@ async def test_second_code_and_all_three_pose_prompts_stay_in_the_private_turn()
         submissions.append(payload)
         return next(steps)
 
-    async def capture_reply(prompt, digits):
+    async def capture_reply(prompt, kind):
+        digits = kind == "enrollment_code"
         prompts.append((prompt, digits))
         if digits:
             return "one two three four five six" if len(prompts) == 2 else "", None
@@ -92,9 +94,37 @@ async def test_second_code_and_all_three_pose_prompts_stay_in_the_private_turn()
         ("Read your code.", True), ("Repeat the code.", True), ("Face me.", False),
         ("Look up.", False), ("Look down.", False),
     ]
-    assert submissions[0]["enrollmentVersion"] == 2
+    assert submissions[0]["enrollmentVersion"] == 3
     assert [payload["id"] for payload in submissions[1:]] == ["code1", "code2", "face", "up", "down"]
     assert all(payload["evidence"] is None for payload in submissions[1:3])
+
+
+@pytest.mark.parametrize(
+    ("spoken", "expected"), [("I like to read and go for walks", ""), ("cancel", "cancel")]
+)
+async def test_natural_enrollment_sends_evidence_and_explicit_cancellation_only(spoken, expected):
+    sample = {"face": "face-vector", "voice": "voice-vector"}
+    replies = iter([
+        {"answer": "Read your code.", "capture": {"id": "code", "kind": "enrollment_code"}},
+        {"answer": "Tell me something you like.", "capture": {"id": "speech", "kind": "enrollment_sample"}},
+        {"answer": "Finished."},
+    ])
+    submissions = []
+
+    async def submit(payload):
+        submissions.append(payload)
+        return next(replies)
+
+    async def capture_reply(_prompt, kind):
+        if kind == "enrollment_code":
+            return "one two three four five six", None
+        assert kind == "enrollment_sample"
+        return spoken, sample
+
+    result = await run_household_turn(submit, capture_reply, "Let me introduce you to Riley", None)
+    assert result == "Finished."
+    assert submissions[1]["said"] == "one two three four five six"
+    assert submissions[2] == {"id": "speech", "said": expected, "evidence": sample}
 
 
 def test_digit_decoder_uses_the_whole_alphabet_without_knowing_the_code():

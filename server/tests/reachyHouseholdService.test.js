@@ -188,6 +188,35 @@ test('enrollment code retries remain limited and pending samples expire with the
   assert.equal(rows.length, 0);
 });
 
+test('one natural speaking sample enrolls a person after their code and both signals are verified', async () => {
+  const { device, service, rows, turn, finish } = fixtures();
+  const { code } = await service.invite(device, OWNER, { name: 'Riley', role: 'member', memoryEnabled: true });
+  const start = await turn({ text: 'Let me introduce you to Riley', enrollmentVersion: 3 });
+  assert.equal(start.capture.kind, 'enrollment_code');
+  const codeRetry = await finish(start, 'wrong code', evidence(1, 1));
+  assert.equal(codeRetry.capture.kind, 'enrollment_code');
+
+  const sample = await finish(codeRetry, code);
+  assert.equal(sample.capture.kind, 'enrollment_sample');
+  assert.match(sample.answer, /tell me something you like/);
+  assert.equal(rows.length, 0);
+
+  const faceRetry = await finish(sample, '', { ...evidence(1, 1), face: null });
+  assert.equal(faceRetry.capture.kind, 'enrollment_sample');
+  assert.notEqual(faceRetry.capture.id, sample.capture.id);
+  assert.match(faceRetry.answer, /clearer view of one face/);
+  const voiceRetry = await finish(faceRetry, '', { ...evidence(1, 1), voice: null });
+  assert.equal(voiceRetry.capture.kind, 'enrollment_sample');
+  assert.match(voiceRetry.answer, /clearer voice sample/);
+  assert.equal(rows.length, 0);
+
+  const completed = await finish(voiceRetry, '', evidence(1, 1));
+  assert.match(completed.answer, /saved your face and voice profile/);
+  assert.equal(completed.capture, undefined);
+  assert.equal(rows.length, 1);
+  assert.equal((await turn({ text: 'Who am I?', evidence: { ...evidence(1, 1), face: null } })).answer, "You're Riley.");
+});
+
 test('door approval is bound to the linked administrator and consumed before control', async () => {
   const { service, device, turn, finish, enroll } = fixtures();
   await enroll('Matt', 'admin', 0);

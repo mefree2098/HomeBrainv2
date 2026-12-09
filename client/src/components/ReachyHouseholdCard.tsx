@@ -214,6 +214,7 @@ export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, cameraE
           <div className="space-y-1 rounded-lg border p-3 text-sm" role="status">
             <p>Use your wake phrase, then say “Let me introduce you to {invite.name}.”</p>
             <p>When Reachy asks, have {invite.name} say <strong className="font-mono tracking-widest">{invite.code}</strong> one digit at a time.</p>
+            <p>After Reachy accepts the code, stay close to its camera and follow its prompt to finish.</p>
             <p className="text-muted-foreground">The code expires in ten minutes. A new code replaces the previous invitation.</p>
           </div>
         )}

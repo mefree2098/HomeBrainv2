@@ -17,6 +17,8 @@ from .biometrics import BiometricModels, Face
 SAMPLE_RATE = 16_000
 CAPTURE_SECONDS = 6.0
 CODE_CAPTURE_SECONDS = 8.0
+ENROLLMENT_SAMPLE_SECONDS = 10.0
+HOUSEHOLD_CANCELLATIONS = {"cancel", "stop", "stop listening"}
 CODE_DECODER_LEAD_IN = bytes(round(SAMPLE_RATE * 0.3) * 2)
 # A code and three samples, each with up to three attempts.
 MAX_HOUSEHOLD_CAPTURES = 12
@@ -144,16 +146,19 @@ class HouseholdCaptureError(RuntimeError):
 
 async def run_household_turn(
     submit: Callable[[dict], Awaitable[dict]],
-    capture_reply: Callable[[str, bool], Awaitable[tuple[str, dict | None]]],
+    capture_reply: Callable[[str, str | None], Awaitable[tuple[str, dict | None]]],
     text: str,
     evidence: dict | None,
 ) -> str:
-    result = await submit({"text": text, "evidence": evidence, "enrollmentVersion": 2})
+    result = await submit({"text": text, "evidence": evidence, "enrollmentVersion": 3})
     for _ in range(MAX_HOUSEHOLD_CAPTURES):
         capture = result.get("capture")
         if capture is None:
             break
-        said, sample = await capture_reply(str(result["answer"]), capture.get("kind") == "enrollment_code")
+        kind = capture.get("kind")
+        said, sample = await capture_reply(str(result["answer"]), kind)
+        if kind == "enrollment_sample" and said not in HOUSEHOLD_CANCELLATIONS:
+            said = ""  # Only the biometric evidence and an explicit cancellation can leave this capture.
         result = await submit({"id": capture["id"], "said": said, "evidence": sample})
     if result.get("capture"):
         return "That verification had too many attempts. Please start the request again."
