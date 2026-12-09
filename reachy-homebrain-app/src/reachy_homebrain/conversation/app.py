@@ -32,7 +32,16 @@ from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.client import HomeBrainClient
 
 from .biometrics import BiometricModels
-from .household import CAPTURE_SECONDS, FollowUpAudio, IdentityCapture, household_request, local_phrase
+from .household import (
+    CAPTURE_SECONDS,
+    CODE_CAPTURE_SECONDS,
+    FollowUpAudio,
+    HouseholdCaptureError,
+    IdentityCapture,
+    household_request,
+    local_phrase,
+    run_household_turn,
+)
 from .speech import SAMPLE_RATE, SPEECH_TIMEOUT_SECONDS, WakeSpeechHandler
 from .wake import (
     COMMAND_PRE_ROLL_BYTES,
@@ -183,10 +192,11 @@ class WakeConversationClient(HomeBrainClient):
             return self.robot.media.get_frame()
         return None
 
-    def _identity_sample(self) -> IdentityCapture | None:
+    def _identity_sample(self, *, digits: bool = False) -> IdentityCapture | None:
         if self._household_allowed() and self.identity_models is not None:
-            frame = self._identity_frame if self._privacy["cameraEnabled"] else None
-            return IdentityCapture(self.identity_models, frame, self._household_allowed)
+            frame = self._identity_frame if self._privacy["cameraEnabled"] and not digits else None
+            duration = CODE_CAPTURE_SECONDS if digits else CAPTURE_SECONDS
+            return IdentityCapture(self.identity_models, frame, self._household_allowed, duration=duration)
         return None
 
     async def _take_identity_evidence(self) -> dict | None:
@@ -199,6 +209,37 @@ class WakeConversationClient(HomeBrainClient):
             LOGGER.warning("Reachy could not calculate identity for this turn")
             return None
 
+    async def _capture_household_reply(
+        self, prompt: str, wake_word: str, digits: bool
+    ) -> tuple[str, dict | None]:
+        self.handler.reply_started_at = None
+        await self.handler._receive_reply(prompt, wake_word)
+        if self.handler.reply_started_at is None:
+            raise HouseholdCaptureError("I could not play the verification prompt. Start the request again.")
+        async with asyncio.timeout(12):
+            while (
+                self.handler.playback_pending_frames
+                or time.monotonic() < self.handler.playback_until + ECHO_TAIL_SECONDS
+            ):
+                await asyncio.sleep(0.05)
+        sample = self._identity_sample(digits=digits)
+        if sample is None or self.verifier is None:
+            raise HouseholdCaptureError("Household recognition became unavailable.")
+        await asyncio.to_thread(self._play_ready_chime)
+        await asyncio.sleep(0.18)
+        self.private_capture = sample
+        try:
+            await asyncio.sleep(CODE_CAPTURE_SECONDS if digits else CAPTURE_SECONDS)
+            pcm = sample.pcm.snapshot()
+            evidence = None if digits else await sample.finish()
+            said = await asyncio.to_thread(local_phrase, self.verifier, pcm, digits=digits)
+        finally:
+            self.private_capture = None
+            sample.clear()
+        if not self._household_allowed():
+            raise HouseholdCaptureError("Household recognition became unavailable.")
+        return said, evidence
+
     async def _household_turn(self, text: str, wake_word: str) -> str:
         if not self._household_allowed():
             return "Household recognition is unavailable. Check Household profiles in HomeBrain."
@@ -208,47 +249,18 @@ class WakeConversationClient(HomeBrainClient):
         try:
             evidence = await self._take_identity_evidence()
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                result = await household_request(session, self.config, {
-                    "wakeWord": wake_word, "text": text, "evidence": evidence,
-                })
-                for _ in range(3):
-                    if not result.get("capture"):
-                        break
-                    prompt = str(result["answer"])
-                    self.handler.reply_started_at = None
-                    await self.handler._receive_reply(prompt, wake_word)
-                    if self.handler.reply_started_at is None:
-                        return "I could not play the verification prompt. Please try again."
-                    async with asyncio.timeout(12):
-                        while (
-                            self.handler.playback_pending_frames
-                            or time.monotonic() < self.handler.playback_until + ECHO_TAIL_SECONDS
-                        ):
-                            await asyncio.sleep(0.05)
-                    sample = self._identity_sample()
-                    if sample is None or self.verifier is None:
-                        return "Household recognition became unavailable."
-                    await asyncio.to_thread(self._play_ready_chime)
-                    await asyncio.sleep(0.18)
-                    self.private_capture = sample
-                    try:
-                        await asyncio.sleep(CAPTURE_SECONDS)
-                        pcm = sample.pcm.snapshot()
-                        evidence = await sample.finish()
-                        said = await asyncio.to_thread(local_phrase, self.verifier, pcm)
-                    finally:
-                        self.private_capture = None
-                        sample.clear()
-                    if not self._household_allowed():
-                        return "Household recognition became unavailable."
-                    result = await household_request(session, self.config, {
-                        "wakeWord": wake_word, "id": result["capture"]["id"],
-                        "said": said, "evidence": evidence,
-                    })
-                return str(result.get("answer") or "I could not complete the household request.")
+                async def submit(payload: dict) -> dict:
+                    return await household_request(session, self.config, {"wakeWord": wake_word, **payload})
+
+                async def capture_reply(prompt: str, digits: bool) -> tuple[str, dict | None]:
+                    return await self._capture_household_reply(prompt, wake_word, digits)
+
+                return await run_household_turn(submit, capture_reply, text, evidence)
+        except HouseholdCaptureError as error:
+            return str(error)
         except (aiohttp.ClientError, TimeoutError, OSError, ValueError, RuntimeError) as error:
             LOGGER.warning("Reachy household request failed: %s", type(error).__name__)
-            return "I could not complete the household request. Please try again."
+            return "I could not complete the household request. Please start again."
 
     async def _run_voice_audio(self, stop_event: Event) -> None:
         tasks = [

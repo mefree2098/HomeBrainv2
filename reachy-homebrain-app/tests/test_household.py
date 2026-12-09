@@ -1,9 +1,15 @@
 import asyncio
+import json
 
 import numpy as np
 
 from reachy_homebrain.conversation.biometrics import Face, align_face, normalized
-from reachy_homebrain.conversation.household import FollowUpAudio, IdentityCapture
+from reachy_homebrain.conversation.household import (
+    FollowUpAudio,
+    IdentityCapture,
+    local_phrase,
+    run_household_turn,
+)
 from reachy_homebrain.conversation.requests import ask_local
 
 
@@ -56,6 +62,72 @@ def test_follow_up_audio_starts_a_new_sample_without_reusing_the_previous_turn()
     assert follow_up.voice_onset(b"pending audio", lambda audio: False) is None
     follow_up.clear()
     assert follow_up.voice_onset(b"third speaker", lambda audio: True) == b"third speaker"
+
+
+async def test_second_code_and_all_three_pose_prompts_stay_in_the_private_turn():
+    steps = iter([
+        {"answer": "Read your code.", "capture": {"id": "code1", "kind": "enrollment_code"}},
+        {"answer": "Repeat the code.", "capture": {"id": "code2", "kind": "enrollment_code"}},
+        {"answer": "Face me.", "capture": {"id": "face"}},
+        {"answer": "Look up.", "capture": {"id": "up"}},
+        {"answer": "Look down.", "capture": {"id": "down"}},
+        {"answer": "I saved your profile."},
+    ])
+    submissions = []
+    prompts = []
+
+    async def submit(payload):
+        submissions.append(payload)
+        return next(steps)
+
+    async def capture_reply(prompt, digits):
+        prompts.append((prompt, digits))
+        if digits:
+            return "one two three four five six" if len(prompts) == 2 else "", None
+        return "red boat green train", {"face": "face-vector", "voice": "voice-vector"}
+
+    result = await run_household_turn(submit, capture_reply, "Let me introduce you to Riley", None)
+    assert result == "I saved your profile."
+    assert prompts == [
+        ("Read your code.", True), ("Repeat the code.", True), ("Face me.", False),
+        ("Look up.", False), ("Look down.", False),
+    ]
+    assert submissions[0]["enrollmentVersion"] == 2
+    assert [payload["id"] for payload in submissions[1:]] == ["code1", "code2", "face", "up", "down"]
+    assert all(payload["evidence"] is None for payload in submissions[1:3])
+
+
+def test_digit_decoder_uses_the_whole_alphabet_without_knowing_the_code():
+    audio = bytearray()
+
+    class Decoder:
+        def SetWords(self, enabled):
+            assert enabled
+
+        def AcceptWaveform(self, chunk):
+            audio.extend(chunk)
+            return False
+
+        def FinalResult(self):
+            return json.dumps({"result": [{"word": word, "conf": 0.90} for word in ["two", "oh", "three"]]})
+
+    class Verifier:
+        model = object()
+
+        @staticmethod
+        def recognizer_factory(model, rate, grammar):
+            assert model is Verifier.model
+            assert rate == 16_000
+            words = ["zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+            assert set(json.loads(grammar)) == {
+                "[unk]", "cancel", "stop", "stop listening",
+                *(f"{first} {second}" for first in words for second in words),
+            }
+            return Decoder()
+
+    pcm = b"\x01\x00" * 32
+    assert local_phrase(Verifier(), pcm, digits=True) == "two oh three"
+    assert audio == bytes(9_600) + pcm
 
 
 async def test_ask_keeps_evidence_in_json_instead_of_headers_or_url():
