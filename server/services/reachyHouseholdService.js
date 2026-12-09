@@ -12,13 +12,13 @@ const { problem } = require('./siriCommandService');
 const LIMIT = 16;
 const INVITE_MS = 10 * 60_000;
 const STEP_MS = 60_000;
-const DENIED = 'I need to recognize an enrolled Reachy administrator with permission for that door action.';
+const DENIED = 'I need a face and voice match from an enrolled Reachy administrator with permission for that door action.';
 const DOOR_ACTIONS = ['lock', 'unlock'];
 const ACTIVE_ADMINS = {
   role: ROLES.ADMIN, isActive: true, isReadOnly: { $ne: true },
   ...buildPlatformAccessQuery(USER_PLATFORMS.HOMEBRAIN)
 };
-const RETRY = 'I could not verify that sample. Please face me in good light, stand alone, and try again.';
+const RETRY = 'I could not verify that sample. Please speak clearly and try again.';
 const POSES = ['Look straight at me', 'Tilt your head slightly up', 'Tilt your head slightly down'];
 const WORDS = 'apple beach blue boat candle castle circle cloud coast dance field forest garden green hill island leaf lemon moon music ocean orange paint peach pencil river robin silver sky snow stone train'.split(' ');
 const DIGITS = 'zero one two three four five six seven eight nine'.split(' ');
@@ -43,7 +43,7 @@ const speakingDevice = device => {
   const reachy = device?.settings?.reachy;
   const settings = reachy?.safeSettings;
   return device?.deviceType === 'robot' && settings?.identityEnabled === true
-    && settings.cameraEnabled === true && settings.microphoneEnabled === true
+    && settings.microphoneEnabled === true
     && settings.wakeWordEnabled === true && !reachy.privacyFault;
 };
 
@@ -84,26 +84,32 @@ function vector(value, length) {
   return norm >= 0.98 && norm <= 1.02 ? entries.map(entry => entry / norm) : null;
 }
 
-function observation(value) {
-  if (value?.version !== 1 || !Number.isFinite(value.pitch) || Math.abs(value.pitch) > 2) return null;
-  const face = vector(value.face, 128);
+function observation(value, cameraEnabled = true) {
+  if (value?.version !== 1) return null;
+  const pitch = Number.isFinite(value.pitch) && Math.abs(value.pitch) <= 2 ? value.pitch : null;
+  const face = cameraEnabled && pitch !== null ? vector(value.face, 128) : null;
   const voice = vector(value.voice, 192);
-  return face && voice ? { face, voice, pitch: value.pitch } : null;
+  return face || voice ? { face, voice, pitch: face ? pitch : null } : null;
 }
 
 const cosine = (a, b) => a.reduce((sum, value, index) => sum + value * b[index], 0);
 
-function match(observed, people, strict) {
+function match(observed, people, policy = 'conversation') {
   const best = (field, threshold, margin) => {
+    if (!observed[field]) return null;
     const scores = people.map(person => ({
-      id: person._id, score: Math.max(...person.samples.map(sample => cosine(sample[field], observed[field])))
+      person, score: Math.max(...person.samples.map(sample => cosine(sample[field], observed[field])))
     })).sort((a, b) => b.score - a.score);
     const first = scores[0];
-    return first?.score >= threshold && first.score - (scores[1]?.score ?? 0) >= margin ? first.id : null;
+    return first?.score >= threshold && first.score - (scores[1]?.score ?? 0) >= margin ? first.person : null;
   };
-  const face = best('face', strict ? 0.50 : 0.46, strict ? 0.09 : 0.06);
+  const strict = policy !== 'conversation';
   const voice = best('voice', strict ? 0.64 : 0.56, strict ? 0.10 : 0.07);
-  return face && face === voice ? people.find(person => person._id === face) : null;
+  const face = best('face', strict ? 0.50 : 0.46, strict ? 0.09 : 0.06);
+  if (voice && face?._id === voice._id) return { ...voice, matchedBy: 'both' };
+  if (policy === 'admin') return null;
+  if (voice) return { ...voice, matchedBy: 'voice' };
+  return face ? { ...face, matchedBy: 'face' } : null;
 }
 
 function memoryNote(input) {
@@ -223,7 +229,9 @@ class ReachyHouseholdService {
   }
 
   async invite(device, actorId, input) {
-    if (!speakingDevice(device)) throw problem(409, 'Enable household recognition, camera, microphone, and wake words first.');
+    if (!speakingDevice(device) || device.settings.reachy.safeSettings.cameraEnabled !== true) {
+      throw problem(409, 'Enable household recognition, camera, microphone, and wake words first.');
+    }
     if (device.settings?.reachy?.capabilities?.includes('household_identity') !== true) {
       throw problem(409, 'Wait for the Reachy identity models to finish loading.');
     }
@@ -257,15 +265,15 @@ class ReachyHouseholdService {
     await this.people.deleteMany({ deviceId });
   }
 
-  async recognize(device, evidence, connected, strict = false) {
-    const observed = observation(evidence);
+  async recognize(device, evidence, connected, policy = 'conversation') {
+    const observed = observation(evidence, device?.settings?.reachy?.safeSettings?.cameraEnabled === true);
     if (!observed || !speakingDevice(device) || !connected()) return null;
     const rows = await this.people.find({ deviceId: identifier(device) }).select('+samples').limit(LIMIT).lean();
     if (!rows.length || !connected()) return null;
     const key = await this.encryptionKey();
     return match(observed, rows.map(person => ({
       ...person, samples: this.decrypt(person.samples, `${person._id}:samples`, key)
-    })), strict);
+    })), policy);
   }
 
   recentHistory(person, scope) {
@@ -342,8 +350,10 @@ class ReachyHouseholdService {
     if (!command) return reply('I did not recognize that household request.');
     if (!speakingDevice(device) || !connected()) return reply('Household recognition is unavailable on this Reachy.');
     const deviceId = identifier(device);
+    const cameraEnabled = device.settings.reachy.safeSettings.cameraEnabled === true;
     if (this.current(this.steps, deviceId)?.connected()) return reply('A verification is already in progress.');
     if (command.kind === 'enroll') {
+      if (!cameraEnabled) return reply('Enable the camera in HomeBrain before enrolling anyone.');
       const invite = this.current(this.invites, deviceId);
       if (!invite || normalize(invite.name) !== normalize(command.name)) {
         return reply('A HomeBrain admin needs to invite this person from Reachy Mini, Household profiles.');
@@ -351,7 +361,8 @@ class ReachyHouseholdService {
       invite.samples = [];
       return this.enrollmentStep(deviceId, invite, connected);
     }
-    const person = await this.recognize(device, input.evidence, connected, command.kind === 'lock');
+    const policy = command.kind === 'lock' ? 'admin' : command.kind === 'purge' ? 'verification' : 'conversation';
+    const person = await this.recognize(device, input.evidence, connected, policy);
     if (!connected()) return reply(RETRY);
     if (command.kind === 'identify') return reply(person ? `You're ${person.name}.` : RETRY);
     if (!person || (command.kind === 'lock' && !canRequestDoorAction(person, command.action))) {
@@ -362,11 +373,17 @@ class ReachyHouseholdService {
     if (!connected() || this.current(this.steps, deviceId)?.connected()) return reply(RETRY);
     const phrase = this.words();
     const reason = command.kind === 'purge' ? 'clear your conversation memories' : 'verify your lock request';
+    // A face-only purge requires a fresh, prompted head movement as well as the spoken phrase.
+    const pose = command.kind === 'purge' && person.matchedBy === 'face' ? {
+      pitch: observation(input.evidence, cameraEnabled).pitch, direction: crypto.randomInt(2) === 0 ? -1 : 1
+    } : null;
+    const instruction = pose ? POSES[pose.direction < 0 ? 1 : 2]
+      : command.kind === 'lock' ? 'Look at me' : 'Speak in your usual voice';
     return this.step(deviceId, {
-      ...command, connected, door, personId: person._id, enrollmentId: person.enrollmentId,
+      ...command, connected, door, pose, personId: person._id, enrollmentId: person.enrollmentId,
       permissionEpoch: person.permissionEpoch
     },
-      `To ${reason}, look at me. After the chime, say these words: ${phrase}.`, phrase);
+      `To ${reason}, ${instruction.toLowerCase()}. After the chime, say these words: ${phrase}.`, phrase);
   }
 
   async finish(device, input, connected) {
@@ -374,7 +391,7 @@ class ReachyHouseholdService {
     const step = this.current(this.steps, deviceId);
     if (!step || step.id !== input?.id || !step.connected() || !connected() || !speakingDevice(device)) return reply(RETRY);
     this.steps.delete(deviceId);
-    const observed = observation(input.evidence);
+    const observed = observation(input.evidence, device.settings.reachy.safeSettings.cameraEnabled === true);
     const spoken = typeof input.said === 'string' && input.said.length <= 100 ? normalize(input.said) : '';
     const normalized = step.digits ? spoken.split(' ').map(value => {
       const index = DIGITS.indexOf(value);
@@ -386,10 +403,14 @@ class ReachyHouseholdService {
       return reply(RETRY);
     }
     const stillCurrent = () => connected() && step.connected() && step.expiresAt > this.now();
-    if (step.kind === 'enroll') return this.finishEnrollment(device, step.invite, observed, stillCurrent);
-    const person = await this.recognize(device, input.evidence, stillCurrent, true);
+    if (step.kind === 'enroll') {
+      return observed.face && observed.voice ? this.finishEnrollment(device, step.invite, observed, stillCurrent) : reply(RETRY);
+    }
+    const person = await this.recognize(device, input.evidence, stillCurrent, step.kind === 'lock' ? 'admin' : 'verification');
     if (!stillCurrent() || person?._id !== step.personId || person.enrollmentId !== step.enrollmentId) return reply(RETRY);
     if (step.kind === 'purge') {
+      if (person.matchedBy === 'face' && (!step.pose || !observed.face
+        || (observed.pitch - step.pose.pitch) * step.pose.direction < 0.045)) return reply(RETRY);
       const cleared = await this.people.updateOne({ _id: person._id, deviceId, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch },
         { $set: { notes: [] }, $inc: { memoryEpoch: 1 } });
       if (!cleared.matchedCount) return reply(RETRY);
@@ -463,7 +484,8 @@ class ReachyHouseholdService {
       this.users.exists({ ...ACTIVE_ADMINS, _id: actorId }),
       this.devices.findOne({ _id: item.doorId, type: 'lock', isActive: { $ne: false } }).select('name').lean()
     ]);
-    if (!speakingDevice(device) || !person || !actor || door?.name !== item.doorName || !item.connected()
+    if (!speakingDevice(device) || device.settings.reachy.safeSettings.cameraEnabled !== true
+      || !person || !actor || door?.name !== item.doorName || !item.connected()
       || this.current(this.approvals, deviceId) !== item) throw problem(409, 'This door request is no longer authorized.');
     this.approvals.delete(deviceId);
     await control(item.doorId, item.action, undefined, { command: {

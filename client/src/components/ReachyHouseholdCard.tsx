@@ -33,10 +33,11 @@ function permissionSummary(identity: ReachyIdentity) {
   return "No door requests"
 }
 
-export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, onEnabledChange }: {
+export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, cameraEnabled, onEnabledChange }: {
   deviceId: string
   enabled: boolean
   sensorsEnabled: boolean
+  cameraEnabled: boolean
   onEnabledChange: (enabled: boolean) => Promise<void>
 }) {
   const [household, setHousehold] = useState<ReachyHousehold>()
@@ -115,7 +116,7 @@ export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, onEnabl
           <div>
             <Label htmlFor="reachy-household-enabled">Face and voice recognition</Label>
             <p className="mt-1 text-sm text-muted-foreground">
-              {!sensorsEnabled ? "Enable and save the camera, microphone, and wake word first."
+              {!sensorsEnabled ? "Enable and save the microphone and wake word first."
                 : !household ? "Checking recognition status…"
                 : household.ready ? "Recognition models are ready on Reachy."
                 : "Waiting for Reachy to load the recognition models."}
@@ -173,7 +174,9 @@ export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, onEnabl
           </ul>
         ) : enabled && household?.ready ? <p className="text-sm text-muted-foreground">No one is enrolled yet.</p> : null}
 
-        {enabled && household?.enabled && household.ready && (
+        {enabled && !cameraEnabled && <p className="text-sm text-muted-foreground">Voice recognition is available. Turn on the camera to enroll someone or verify a door request.</p>}
+
+        {enabled && cameraEnabled && household?.enabled && household.ready && (
           <form className="space-y-3 border-t pt-4" onSubmit={event => {
             event.preventDefault()
             const invitedName = name.trim()

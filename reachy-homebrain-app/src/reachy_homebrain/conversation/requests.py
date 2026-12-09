@@ -38,12 +38,15 @@ async def ask_local(
     *,
     on_research: Callable[[], None] | None = None,
     evidence: dict | None = None,
+    quick_control: dict | None = None,
 ) -> dict:
     payload = {"question": question}
     if wake_word:
         payload["wakeWord"] = wake_word
     if evidence is not None:
         payload["evidence"] = evidence
+    if quick_control is not None:
+        payload["quickControl"] = quick_control
     async with session.post(
         f"{url}/ask",
         headers={**headers, "Accept": "text/event-stream"},

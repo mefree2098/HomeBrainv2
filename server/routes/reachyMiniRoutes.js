@@ -859,7 +859,8 @@ router.post('/:deviceId/conversation/ask', conversationRateLimit, async (req, re
       const result = await reachyConversationService.invoke(device, {
         operation: 'ask', question: req.body?.question
       }, {
-        ...options, wakeWord: req.body?.wakeWord, authorizeMotion, authorizeIdentity, evidence: req.body?.evidence
+        ...options, wakeWord: req.body?.wakeWord, authorizeMotion, authorizeIdentity,
+        evidence: req.body?.evidence, quickControl: req.body?.quickControl
       });
       return {
         modelConfigured: result.modelConfigured,

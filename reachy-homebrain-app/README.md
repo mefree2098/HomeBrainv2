@@ -105,7 +105,8 @@ default emotion/vision mode, and enables or disables idle wobbling.
 ## Household profiles
 
 In **HomeBrain → Reachy Mini → Household profiles**, enable face and voice recognition
-after the camera, microphone, and wake word are enabled. Recognition starts off.
+after the microphone and wake word are enabled. Turn on the camera for enrollment
+and door verification. Recognition starts off.
 The companion downloads checksum-pinned YuNet, SFace, Silero VAD, and ECAPA models
 once and runs them on the robot's existing ONNX Runtime. The stock SDK supplies
 the camera frames and microphone audio. For more on the media interface and the
@@ -121,7 +122,13 @@ and [Cheta](https://github.com/Ransom070400/cheta).
 3. Ask “Who am I?” to check recognition. Stand in good light close enough for a
    clear view of your face and speak naturally.
 
-Reachy requires both a face and voice match on each personalized turn. HomeBrain
+Reachy identifies each new speaker. It uses a confident voice match first and falls
+back to a single visible face. The configured conversation model receives that
+speaker’s name and relevant preferences on each turn. One wake phrase opens
+the conversation. After each reply, anyone can speak within the 20-second
+follow-up window to take a new turn.
+
+HomeBrain
 stores encrypted biometric templates and up to 40 short notes per person when
 memory is enabled. Notes can come from statements such as “I like birdwatching,”
 “Please remember that I prefer short answers,” and “Tell me about the planets.”
@@ -129,8 +136,9 @@ Raw enrollment and verification samples stay in memory on the robot. The
 companion decodes verification phrases locally using its existing Vosk model.
 The normal conversation and speech providers remain configured separately.
 
-Say “Clear my conversation history” to erase your saved notes after a fresh face
-and voice check and a randomly generated spoken phrase. Your enrollment stays
+Say “Clear my conversation history” to erase your saved notes after a fresh identity check
+and a randomly generated spoken phrase. A face-only check also requests
+a fresh head movement. Your enrollment stays
 available. A HomeBrain admin can remove the entire profile from Household
 profiles. Prior HomeBrain backups can still contain older encrypted records.
 
@@ -140,8 +148,8 @@ administrator who approves their requests, and allow locking and unlocking
 independently. Saving permissions cancels that person’s pending door request.
 
 A recognized Reachy administrator with the relevant permission can ask to lock
-or unlock a named HomeBrain lock. Reachy asks for a
-fresh phrase and then presents the exact request in Household profiles for the
+or unlock a named HomeBrain lock. Reachy requires matching face and voice
+samples from the same person, asks for a fresh phrase, and presents the exact request in Household profiles for the
 linked administrator to approve while signed in. Requests expire after one
 minute and cannot be reused. Face and voice models running on the stock camera
 and microphones have replay and impersonation limitations. See the

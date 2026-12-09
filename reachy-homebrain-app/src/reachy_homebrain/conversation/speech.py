@@ -16,7 +16,7 @@ from reachy_mini_conversation_app.tools.homebrain import HomeBrain
 
 from reachy_homebrain.config import HomeBrainConfig, SecureConfigStore
 
-from .household import HOUSEHOLD_REQUEST, ORDINARY_CONTROL
+from .household import HOUSEHOLD_REQUEST
 from .requests import ask_local
 from .wake import spoken_stop_command
 
@@ -339,9 +339,10 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
                 )
                 return
             light = spoken_light_command(text)
+            household = self.household_enabled()
             if (
                 light is not None
-                or (self.household_enabled() and not ORDINARY_CONTROL.match(normalized))
+                or household
                 or RESEARCH_REQUEST.search(normalized)
                 or WEATHER_QUESTION.search(normalized)
                 or CAMERA_QUESTION.search(normalized)
@@ -351,8 +352,8 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
                 self.direct_request = True
                 wake_word = self.reply_wake_word
                 request = (
-                    self._control_at_homebrain(light, wake_word) if light is not None
-                    else self._answer_at_homebrain(text, wake_word)
+                    self._control_at_homebrain(light, wake_word) if light is not None and not household
+                    else self._answer_at_homebrain(text, wake_word, quick_control=light)
                 )
                 self.reply_task = asyncio.create_task(request, name="homebrain-direct-reply")
                 return
@@ -408,7 +409,9 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
             HuggingFaceRealtimeHandler._emit_transcript(self, "assistant", answer, True)
             await self._receive_reply(answer, wake_word)
 
-    async def _answer_at_homebrain(self, question: str, wake_word: str) -> None:
+    async def _answer_at_homebrain(
+        self, question: str, wake_word: str, *, quick_control: dict | None = None
+    ) -> None:
         config = self.deps.homebrain_config
         answer = "I couldn't reach the selected local model for that question."
         if config.device_token and config.http_base_url.startswith("https://"):
@@ -419,6 +422,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
                         session, url, config.auth_headers(), question, wake_word,
                         on_research=self._start_research_ack,
                         evidence=await self.identity_evidence() if self.identity_evidence else None,
+                        quick_control=quick_control,
                     )
                 if result.get("modelConfigured") and isinstance(result.get("answer"), str):
                     answer = result["answer"]

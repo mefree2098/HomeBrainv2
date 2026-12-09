@@ -23,15 +23,27 @@ HOUSEHOLD_REQUEST = re.compile(
     r"(?:my\b|(?:everything you know|what you remember) about me\b)"
     r"|(?:lock|unlock)\b)", re.I,
 )
-ORDINARY_CONTROL = re.compile(
-    r"^(?:(?:can|could|would|will) you )?(?:please )?"
-    r"(?:turn|switch|toggle|set|dim|brighten|activate|run|start|enable|disable)\b", re.I,
-)
+
+
+class FollowUpAudio:
+    def __init__(self) -> None:
+        self._buffer = PcmRingBuffer(round(SAMPLE_RATE * 0.42) * 2)
+
+    def voice_onset(self, pcm: bytes, has_voice: Callable[[bytes], bool]) -> bytes | None:
+        self._buffer.append(pcm)
+        audio = self._buffer.snapshot()
+        if not has_voice(audio):
+            return None
+        self._buffer.clear()
+        return audio
+
+    def clear(self) -> None:
+        self._buffer.clear()
 
 
 class IdentityCapture:
     def __init__(
-        self, models: BiometricModels, get_frame: Callable, allowed: Callable[[], bool]
+        self, models: BiometricModels, get_frame: Callable | None, allowed: Callable[[], bool]
     ) -> None:
         self.models = models
         self.get_frame = get_frame
@@ -43,9 +55,11 @@ class IdentityCapture:
         self.last_frame_at = 0.0
 
     def feed(self, pcm: bytes) -> None:
-        if not self.allowed() or self.multiple or not pcm:
+        if not self.allowed() or not pcm:
             return
         self.pcm.append_until_full(pcm)
+        if self.get_frame is None or self.multiple:
+            return
         if self.pending is not None and self.pending.done():
             self.collect()
         now = time.monotonic()
@@ -59,7 +73,7 @@ class IdentityCapture:
             )
 
     def observe(self) -> tuple[Face | None, bool]:
-        if not self.allowed():
+        if not self.allowed() or self.get_frame is None:
             return None, False
         frame = self.get_frame()
         return self.models.face(frame) if frame is not None and self.allowed() else (None, False)
@@ -82,9 +96,11 @@ class IdentityCapture:
                 await asyncio.wait({self.pending}, timeout=0.7)
                 if self.pending is not None and self.pending.done():
                     self.collect()
-            if not self.allowed() or self.multiple:
+            if not self.allowed():
                 return None
-            value = await asyncio.to_thread(self.models.evidence, self.pcm.snapshot(), self.faces.copy())
+            # A crowd suppresses facial evidence and leaves the current speaker's audio available.
+            faces = [] if self.multiple else self.faces.copy()
+            value = await asyncio.to_thread(self.models.evidence, self.pcm.snapshot(), faces)
             return value if self.allowed() else None
         finally:
             self.clear()

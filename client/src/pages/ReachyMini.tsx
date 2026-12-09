@@ -1968,7 +1968,8 @@ export default function ReachyMini() {
                 key={`household-${actualSelectedId}`}
                 deviceId={actualSelectedId}
                 enabled={selectedDevice.settings?.identityEnabled === true}
-                sensorsEnabled={appliedSettings.cameraEnabled && appliedSettings.microphoneEnabled && appliedSettings.wakeWordEnabled}
+                sensorsEnabled={appliedSettings.microphoneEnabled && appliedSettings.wakeWordEnabled}
+                cameraEnabled={appliedSettings.cameraEnabled}
                 onEnabledChange={async identityEnabled => {
                   const response = await updateReachyMiniSettings(actualSelectedId, { identityEnabled })
                   if (!response.device) throw new Error("HomeBrain did not confirm the recognition setting.")

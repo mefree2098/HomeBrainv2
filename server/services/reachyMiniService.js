@@ -1574,7 +1574,9 @@ class ReachyMiniService {
       await reachySnapshotService.removeDevice(deviceId);
     }
 
-    if (!reachyHousehold.speakingDevice(device)) this.revokeHouseholdConnection(deviceId);
+    if (!reachyHousehold.speakingDevice(device) || (current.cameraEnabled && !safeSettings.cameraEnabled)) {
+      this.revokeHouseholdConnection(deviceId);
+    }
     const liveConnection = this.voiceWebSocket?.deviceConnections?.get?.(String(deviceId));
     if (liveConnection) liveConnection.device = device;
     if (!safeSettings.microphoneEnabled || !safeSettings.wakeWordEnabled) {

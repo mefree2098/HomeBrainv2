@@ -87,6 +87,12 @@ def normalized(value: np.ndarray, size: int) -> np.ndarray | None:
     return vector / norm if len(vector) == size and np.isfinite(norm) and norm > 1e-6 else None
 
 
+def pack_vector(vector: np.ndarray | None) -> str | None:
+    if vector is None:
+        return None
+    return base64.b64encode(vector.astype("<f4", copy=False).tobytes()).decode("ascii")
+
+
 def align_face(frame: np.ndarray, landmarks: np.ndarray) -> np.ndarray:
     """Resample a similarity transform to SFace's canonical five points."""
     target = SFACE_LANDMARKS - SFACE_LANDMARKS.mean(axis=0)
@@ -224,18 +230,14 @@ class BiometricModels:
         return normalized(raw, 192)
 
     def evidence(self, pcm: bytes, faces: list[Face]) -> dict | None:
-        if len(faces) < 2:
-            return None
-        recent = faces[-5:]
-        if any(float(left.vector @ right.vector) < 0.45 for left in faces for right in faces):
-            return None
-        face = normalized(np.mean([sample.vector for sample in recent], axis=0), 128)
         voice = self.speaker(pcm)
-        if face is None or voice is None:
+        face = None
+        pitch = None
+        consistent = all(float(left.vector @ right.vector) >= 0.45 for left in faces for right in faces)
+        if len(faces) >= 2 and consistent:
+            recent = faces[-5:]
+            face = normalized(np.mean([sample.vector for sample in recent], axis=0), 128)
+            pitch = float(np.median([sample.pitch for sample in recent]))
+        if face is None and voice is None:
             return None
-        return {
-            "version": 1,
-            "face": base64.b64encode(face.astype("<f4", copy=False).tobytes()).decode("ascii"),
-            "voice": base64.b64encode(voice.astype("<f4", copy=False).tobytes()).decode("ascii"),
-            "pitch": float(np.median([sample.pitch for sample in recent])),
-        }
+        return {"version": 1, "face": pack_vector(face), "voice": pack_vector(voice), "pitch": pitch}

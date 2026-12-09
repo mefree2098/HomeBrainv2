@@ -3,7 +3,7 @@ import asyncio
 import numpy as np
 
 from reachy_homebrain.conversation.biometrics import Face, align_face, normalized
-from reachy_homebrain.conversation.household import IdentityCapture
+from reachy_homebrain.conversation.household import FollowUpAudio, IdentityCapture
 from reachy_homebrain.conversation.requests import ask_local
 
 
@@ -27,22 +27,35 @@ async def test_no_camera_or_embedding_after_privacy_is_disabled():
     assert capture.pcm.snapshot() == b""
 
 
-async def test_multiple_faces_fail_closed_and_clear_the_buffer():
+async def test_multiple_faces_preserve_the_full_audio_and_suppress_face_evidence():
     called = asyncio.Event()
 
     class Models:
         def face(self, frame):
             return Face(np.ones(128), 0.5), True
 
-        def evidence(self, *_):
-            raise AssertionError("Multiple faces reached speaker matching")
+        def evidence(self, pcm, faces):
+            assert not faces
+            assert len(pcm) == 2 * 320 * 2
+            return {"voice": "voice-stub", "face": None}
 
     capture = IdentityCapture(Models(), lambda: np.zeros((1, 1, 3)), lambda: True)
     capture.feed(np.full(320, 1000, dtype="<i2").tobytes())
     capture.pending.add_done_callback(lambda _: called.set())
     await called.wait()
-    assert await capture.finish() is None
+    capture.feed(np.full(320, 1000, dtype="<i2").tobytes())
+    assert await capture.finish() == {"voice": "voice-stub", "face": None}
     assert capture.pcm.snapshot() == b""
+
+
+def test_follow_up_audio_starts_a_new_sample_without_reusing_the_previous_turn():
+    follow_up = FollowUpAudio()
+    assert follow_up.voice_onset(b"silence", lambda audio: False) is None
+    assert follow_up.voice_onset(b"first speaker", lambda audio: True) == b"silencefirst speaker"
+    assert follow_up.voice_onset(b"second speaker", lambda audio: True) == b"second speaker"
+    assert follow_up.voice_onset(b"pending audio", lambda audio: False) is None
+    follow_up.clear()
+    assert follow_up.voice_onset(b"third speaker", lambda audio: True) == b"third speaker"
 
 
 async def test_ask_keeps_evidence_in_json_instead_of_headers_or_url():

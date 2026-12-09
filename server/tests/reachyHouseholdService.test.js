@@ -83,16 +83,35 @@ function fixtures() {
     disconnect: () => { connected = false; }, advance: ms => { now += ms; } };
 }
 
-test('face and speaker must independently match the same profile with a margin', () => {
+test('normal turns favor a clear voice, fall back to a single face, and gate admin on both', () => {
   const people = [
     { _id: 'adult', samples: [observation(evidence(0, 0))] },
     { _id: 'child', samples: [observation(evidence(1, 1))] }
   ];
-  assert.equal(match(observation(evidence(0, 0)), people, true)._id, 'adult');
-  assert.equal(match(observation(evidence(0, 1)), people, false), null);
-  assert.equal(match(observation(evidence(1, 1)), [...people, { ...people[1], _id: 'duplicate' }], false), null);
-  assert.equal(observation({ ...evidence(0, 0), voice: '' }), null);
-  assert.equal(observation({ ...evidence(0, 0), pitch: NaN }), null);
+  assert.equal(match(observation(evidence(0, 0)), people, 'admin')._id, 'adult');
+  assert.equal(match(observation(evidence(0, 1)), people, 'admin'), null);
+  assert.equal(match(observation(evidence(0, 1)), people)._id, 'child');
+  assert.equal(match(observation({ ...evidence(1, 1), face: null }), people)._id, 'child');
+  assert.equal(match(observation({ ...evidence(0, 0), voice: null }), people)._id, 'adult');
+  assert.equal(match(observation({ ...evidence(0, 0), face: null }), people, 'admin'), null);
+  assert.equal(match(observation(evidence(1, 1)), [...people, { ...people[1], _id: 'duplicate' }]), null);
+  assert.equal(observation({ ...evidence(0, 0), voice: '', face: '' }), null);
+  assert.equal(observation({ ...evidence(0, 0), pitch: NaN }).face, null);
+});
+
+test('three people can use separate voice turns on the same device without a camera match', async () => {
+  const { device, enroll, turn } = fixtures();
+  await enroll('Matt', 'admin', 0);
+  await enroll('Riley', 'member', 1);
+  await enroll('Avery', 'member', 2);
+  const text = 'Who am I?';
+  for (const [index, name] of ['Matt', 'Riley', 'Avery', 'Matt'].entries()) {
+    const voice = index % 3;
+    assert.equal((await turn({ text, evidence: { ...evidence(0, voice), face: null } })).answer, `You're ${name}.`);
+  }
+  device.settings.reachy.safeSettings.cameraEnabled = false;
+  assert.equal((await turn({ text, evidence: evidence(0, 1) })).answer, "You're Riley.");
+  assert.match((await turn({ text: 'Lock the front door', evidence: evidence(0, 0) })).answer, /face and voice match/);
 });
 
 test('enrollment requires an admin invitation, its code, matching modalities, and multiple poses', async () => {
@@ -197,13 +216,25 @@ test('verified purge clears only the requesting speaker and invalidates older me
   let start = await turn({ text, evidence: evidence(1, 1) });
   assert.match((await finish(start, service.words(), evidence(0, 0))).answer, /could not verify/);
   assert.deepEqual(await service.recall(riley), ['I prefer short answers']);
-  start = await turn({ text, evidence: evidence(1, 1) });
-  assert.match((await finish(start, service.words(), evidence(1, 1))).answer, /cleared your conversation memories/);
+  start = await turn({ text, evidence: { ...evidence(1, 1), face: null } });
+  assert.match((await finish(start, service.words(), { ...evidence(1, 1), face: null })).answer, /cleared your conversation memories/);
   assert.equal(await service.memoryIsCurrent(riley), false);
   assert.deepEqual(service.recentHistory(riley, 'scope'), []);
   await service.remember(riley, 'I love racquetball');
   assert.deepEqual(await service.recall({ ...riley, memoryEpoch: 1 }), []);
   assert.deepEqual(await service.recall(matt), ['I like gardening']);
+});
+
+test('face-only memory deletion requires a fresh prompted head pose', async () => {
+  const { service, turn, finish, enroll } = fixtures();
+  await enroll('Riley', 'member', 1);
+  const text = 'Clear my conversation history';
+  const front = { ...evidence(1, 1), voice: null };
+  let start = await turn({ text, evidence: front });
+  assert.match((await finish(start, service.words(), front)).answer, /could not verify/);
+  start = await turn({ text, evidence: front });
+  const pose = { ...front, pitch: start.answer.includes('slightly up') ? 0.36 : 0.68 };
+  assert.match((await finish(start, service.words(), pose)).answer, /cleared your conversation memories/);
 });
 
 test('expiration and socket replacement prevent use of a previously issued challenge', async () => {

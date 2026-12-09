@@ -12,6 +12,7 @@ const devices = require('../services/deviceService');
 const events = require('../services/eventStreamService');
 const localModel = require('../services/reachyLocalModelService');
 const conversation = require('../services/reachyConversationService');
+const household = require('../services/reachyHouseholdService');
 const credentials = require('../services/workflowCredentialService');
 const acknowledgments = require('../services/voiceAcknowledgmentService');
 const elevenLabs = require('../services/elevenLabsService');
@@ -72,6 +73,43 @@ test('saved wake personalities follow the confirmed wake phrase and its conversa
   assert.deepEqual(answer.mock.calls.slice(3).map(call => call.arguments[1].systemPrompt), ['Default tone.', 'Default tone.']);
   assert.deepEqual(answer.mock.calls[3].arguments[2].history, []);
   await assert.rejects(conversation.invoke(device, { operation: 'ask', question: 'Hello.' }, { wakeWord: 'Hey Hannah' }), { status: 403 });
+});
+
+test('the configured model receives the current speaker on each turn of a shared conversation', async (t) => {
+  const device = {
+    _id: 'shared-conversation', supportedWakeWords: ['Hey Anna'],
+    settings: { reachy: { safeSettings: { identityEnabled: true }, conversation: { enabled: true } } }
+  };
+  const people = ['Matt', 'Riley', 'Avery'].map((name, index) => ({
+    _id: 'shared-' + index, name, deviceId: device._id, memoryEnabled: true, enrollmentId: 'first', memoryEpoch: 0
+  }));
+  t.mock.method(household, 'recognize', async (_device, evidence) => people[evidence?.index]);
+  t.mock.method(household, 'recall', async person => [`${person.name} prefers short answers`]);
+  t.mock.method(household, 'memoryIsCurrent', async () => true);
+  t.mock.method(household, 'remember', async () => {});
+  const answered = t.mock.method(localModel, 'answerQuestion', async question => ({
+    modelConfigured: true, answer: `Reply to ${question}`
+  }));
+
+  for (const [index, question] of ['Tell me about owls', 'Hello there', 'What causes thunder?', 'Tell me more'].entries()) {
+    await conversation.invoke(device, { operation: 'ask', question }, {
+      wakeWord: 'Hey Anna', authorizeIdentity: () => true, evidence: { index: index % 3 }
+    });
+    const payload = answered.mock.calls.at(-1).arguments[2];
+    const name = people[index % 3].name;
+    assert.match(payload.bodyPrompt, new RegExp(`The current speaker is "${name}"`));
+    for (const other of people.filter(person => person.name !== name)) assert.ok(!payload.bodyPrompt.includes(other.name));
+    assert.equal(payload.bodyPrompt.includes(`${name} prefers short answers`), true);
+    if (index < 3) assert.deepEqual(payload.history, []);
+    else assert.equal(payload.history[0].content, 'Tell me about owls');
+  }
+  await conversation.invoke(device, { operation: 'ask', question: 'Hello again' }, {
+    wakeWord: 'Hey Anna', authorizeIdentity: () => true
+  });
+  assert.doesNotMatch(answered.mock.calls.at(-1).arguments[2].bodyPrompt, /The current speaker is/);
+  assert.deepEqual(answered.mock.calls.at(-1).arguments[2].history, []);
+  assert.equal(conversation.latestAnswer(device), null);
+  household.invalidate(device._id);
 });
 
 test('wake personality settings preserve the default and validate enrolled phrases', async (t) => {

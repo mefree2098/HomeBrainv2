@@ -32,7 +32,7 @@ from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.client import HomeBrainClient
 
 from .biometrics import BiometricModels
-from .household import CAPTURE_SECONDS, IdentityCapture, household_request, local_phrase
+from .household import CAPTURE_SECONDS, FollowUpAudio, IdentityCapture, household_request, local_phrase
 from .speech import SAMPLE_RATE, SPEECH_TIMEOUT_SECONDS, WakeSpeechHandler
 from .wake import (
     COMMAND_PRE_ROLL_BYTES,
@@ -47,6 +47,7 @@ from .wake import (
 LOGGER = logging.getLogger(__name__)
 ECHO_TAIL_SECONDS = 0.30
 FOLLOW_UP_SECONDS = 6.0
+HOUSEHOLD_FOLLOW_UP_SECONDS = 20.0
 MAX_CHIME_WAIT_BYTES = int(0.25 * PCM_BYTES_PER_SECOND)
 TRANSCRIPTION_FRAME_BYTES = int(0.08 * PCM_BYTES_PER_SECOND)
 TRANSCRIPTION_END_SILENCE = bytes(int(0.65 * PCM_BYTES_PER_SECOND))
@@ -106,6 +107,7 @@ class WakeConversationClient(HomeBrainClient):
         self.transcription_restart: asyncio.Task[None] | None = None
         self.wake_candidate: WakeCandidate | None = None
         self.follow_up: tuple[str, float] | None = None
+        self.follow_up_audio = FollowUpAudio()
         self.follow_up_voice: str | None = None
         command_bytes = round(self.config.command_audio_max_s * SAMPLE_RATE) * 2
         self.following_audio = PcmRingBuffer(command_bytes)
@@ -172,14 +174,19 @@ class WakeConversationClient(HomeBrainClient):
     def _household_allowed(self) -> bool:
         return (
             self._accept_wake()
-            and self._privacy["cameraEnabled"]
             and self._privacy["identityEnabled"]
             and self.identity_models is not None
         )
 
+    def _identity_frame(self):
+        if self._privacy["cameraEnabled"] and self._household_allowed():
+            return self.robot.media.get_frame()
+        return None
+
     def _identity_sample(self) -> IdentityCapture | None:
         if self._household_allowed() and self.identity_models is not None:
-            return IdentityCapture(self.identity_models, self.robot.media.get_frame, self._household_allowed)
+            frame = self._identity_frame if self._privacy["cameraEnabled"] else None
+            return IdentityCapture(self.identity_models, frame, self._household_allowed)
         return None
 
     async def _take_identity_evidence(self) -> dict | None:
@@ -367,6 +374,7 @@ class WakeConversationClient(HomeBrainClient):
         self.wake_candidate = None
         self.follow_up = None
         self.follow_up_voice = None
+        self.follow_up_audio.clear()
         if self.verifier is not None:
             self.verifier.reset()
 
@@ -408,6 +416,18 @@ class WakeConversationClient(HomeBrainClient):
             now < max(self.rearm_at, self.handler.playback_until + ECHO_TAIL_SECONDS)
             or self.handler.playback_pending_frames
         ):
+            return
+        if self.follow_up is not None and now > self.follow_up[1]:
+            self.follow_up = None
+            self.follow_up_audio.clear()
+        if self.follow_up is not None and self._household_allowed():
+            phrase = self.follow_up[0]
+            threshold = self.verifier.command_threshold()
+            onset = self.follow_up_audio.voice_onset(
+                pcm, lambda audio: np.count_nonzero(self.verifier.voiced_frames(audio, threshold)[-12:]) >= 8
+            )
+            if onset is not None:
+                await self._start_turn(phrase, onset, acknowledged=False)
             return
         if self.wake_candidate is not None:
             self.following_audio.append_until_full(pcm)
@@ -563,7 +583,8 @@ class WakeConversationClient(HomeBrainClient):
         self.rearm_at = max(now, handler.playback_until) + ECHO_TAIL_SECONDS
         self._clear_wake_history()
         if continuing_phrase is not None:
-            self.follow_up = (continuing_phrase, self.rearm_at + FOLLOW_UP_SECONDS)
+            window = HOUSEHOLD_FOLLOW_UP_SECONDS if self._household_allowed() else FOLLOW_UP_SECONDS
+            self.follow_up = (continuing_phrase, self.rearm_at + window)
         if self.wake_word is not None:
             self.wake_word.resume()
         if not finished_reply:
