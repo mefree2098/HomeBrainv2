@@ -46,8 +46,10 @@ and production observability described here are present and verified.
 - Exposing the Reachy daemon on the public internet.
 - Sending arbitrary Python, shell commands, joint trajectories, or raw motor
   registers from HomeBrain to the robot.
-- Treating a voice, face, camera image, or presence detection as a trusted
-  identity factor for unlocking, disarming, deployment, or administration.
+- Using room biometrics alone to authorize changes to physical security.
+  Household door requests require a face and voice match, a fresh spoken
+  challenge, and approval from the linked HomeBrain administrator. See
+  [Household profiles](../reachy-homebrain-app/README.md#household-profiles).
 - Continuously storing or transmitting camera or microphone data.
 - Running a second large LLM, speech recognizer, or general vision model on the
   Reachy CM4.

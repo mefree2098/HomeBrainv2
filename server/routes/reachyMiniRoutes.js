@@ -11,6 +11,8 @@ const reachyMiniService = require('../services/reachyMiniService');
 const reachyMiniPackageService = require('../services/reachyMiniPackageService');
 const reachySnapshotService = require('../services/reachySnapshotService');
 const reachyConversationService = require('../services/reachyConversationService');
+const reachyHousehold = require('../services/reachyHouseholdService');
+const deviceService = require('../services/deviceService');
 const reachyLocalModelService = require('../services/reachyLocalModelService');
 const { prepareAttachments } = require('../services/omlxFiles');
 const { diagnose } = require('../services/omlxDiagnostics');
@@ -782,15 +784,84 @@ router.delete('/:deviceId/conversation/library/:documentId', conversationRateLim
     return {};
   }, 'Could not remove this document.'));
 
+router.get('/:deviceId/household', readRateLimit, admin, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, ...await reachyHousehold.status(device, String(req.user._id ?? req.user.id)) });
+  } catch (error) {
+    return sendError(res, error, 'Could not read Reachy household profiles.');
+  }
+});
+
+router.post('/:deviceId/household/invitations', onboardingRateLimit, admin, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const invite = await reachyHousehold.invite(device, String(req.user._id ?? req.user.id), req.body);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.status(201).json({ success: true, ...invite });
+  } catch (error) {
+    return sendError(res, error, 'Could not invite this person.');
+  }
+});
+
+router.patch('/:deviceId/household/people/:personId/permissions', commandRateLimit, admin, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const person = await reachyHousehold.setPermissions(String(device._id), req.params.personId, req.body);
+    return res.json({ success: true, person });
+  } catch (error) {
+    return sendError(res, error, 'Could not update this Reachy identity.');
+  }
+});
+
+router.delete('/:deviceId/household/people/:personId', commandRateLimit, admin, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    await reachyHousehold.removePerson(String(device._id), req.params.personId);
+    return res.json({ success: true });
+  } catch (error) {
+    return sendError(res, error, 'Could not remove this person.');
+  }
+});
+
+router.post('/:deviceId/household/approval/:id', commandRateLimit, admin, async (req, res) => {
+  try {
+    const result = await reachyHousehold.approve(req.params.deviceId, req.params.id,
+      String(req.user._id ?? req.user.id), req.body?.approved, deviceService.controlDevice.bind(deviceService));
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendError(res, error, 'Could not complete the door request.');
+  }
+});
+
+router.post('/:deviceId/household/turn', conversationRateLimit, async (req, res) => {
+  try {
+    const device = await authorizeSteadyReachyDevice(req, res);
+    if (!device) return undefined;
+    reachyConversationService.wakeWordFor(device, req.body?.wakeWord ?? '', { requireListening: true });
+    const connected = reachyMiniService.bindHouseholdConnection(req.params.deviceId);
+    const result = await reachyHousehold.turn(device, req.body, connected);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendError(res, error, 'Could not verify the Reachy household request.');
+  }
+});
+
 router.post('/:deviceId/conversation/ask', conversationRateLimit, async (req, res) => {
   try {
     const device = await authorizeSteadyReachyDevice(req, res);
     if (!device) return;
     const authorizeMotion = reachyMiniService.bindCommandConnection(req.params.deviceId);
+    const authorizeIdentity = reachyMiniService.bindHouseholdConnection(req.params.deviceId);
     return conversationReply(req, res, async options => {
       const result = await reachyConversationService.invoke(device, {
         operation: 'ask', question: req.body?.question
-      }, { ...options, wakeWord: req.body?.wakeWord, authorizeMotion });
+      }, {
+        ...options, wakeWord: req.body?.wakeWord, authorizeMotion, authorizeIdentity,
+        evidence: req.body?.evidence, quickControl: req.body?.quickControl
+      });
       return {
         modelConfigured: result.modelConfigured,
         answer: result.answer,

@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 
+import aiohttp
 import numpy as np
 from dotenv import load_dotenv
 from reachy_mini_conversation_app import app_lifecycle
@@ -30,6 +31,8 @@ from reachy_mini_conversation_app.tools.core_tools import ToolDependencies
 from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.client import HomeBrainClient
 
+from .biometrics import BiometricModels
+from .household import CAPTURE_SECONDS, FollowUpAudio, IdentityCapture, household_request, local_phrase
 from .speech import SAMPLE_RATE, SPEECH_TIMEOUT_SECONDS, WakeSpeechHandler
 from .wake import (
     COMMAND_PRE_ROLL_BYTES,
@@ -44,6 +47,7 @@ from .wake import (
 LOGGER = logging.getLogger(__name__)
 ECHO_TAIL_SECONDS = 0.30
 FOLLOW_UP_SECONDS = 6.0
+HOUSEHOLD_FOLLOW_UP_SECONDS = 20.0
 MAX_CHIME_WAIT_BYTES = int(0.25 * PCM_BYTES_PER_SECOND)
 TRANSCRIPTION_FRAME_BYTES = int(0.08 * PCM_BYTES_PER_SECOND)
 TRANSCRIPTION_END_SILENCE = bytes(int(0.65 * PCM_BYTES_PER_SECOND))
@@ -86,6 +90,12 @@ class WakeConversationClient(HomeBrainClient):
             instance_path=instance_path,
         )
         self.handler.deps.homebrain_config = self.config
+        self.identity_models: BiometricModels | None = None
+        self.identity_capture: IdentityCapture | None = None
+        self.private_capture: IdentityCapture | None = None
+        self.handler.household_enabled = self._household_allowed
+        self.handler.household_turn = self._household_turn
+        self.handler.identity_evidence = self._take_identity_evidence
         self.stream = LocalStream(self.handler, self.robot, instance_path=instance_path)
         self.capture_deadline = 0.0
         self.reply_deadline = 0.0
@@ -97,6 +107,7 @@ class WakeConversationClient(HomeBrainClient):
         self.transcription_restart: asyncio.Task[None] | None = None
         self.wake_candidate: WakeCandidate | None = None
         self.follow_up: tuple[str, float] | None = None
+        self.follow_up_audio = FollowUpAudio()
         self.follow_up_voice: str | None = None
         command_bytes = round(self.config.command_audio_max_s * SAMPLE_RATE) * 2
         self.following_audio = PcmRingBuffer(command_bytes)
@@ -131,10 +142,113 @@ class WakeConversationClient(HomeBrainClient):
                 LOGGER.warning("Reachy could not prepare the wake sound file. Using the audio stream.")
             else:
                 self.ready_chime_file = str(path)
+            warmup = asyncio.create_task(self._load_identity_models(), name="reachy-household-models")
             try:
                 await self._run_voice_audio(stop_event)
             finally:
                 self.ready_chime_file = None
+                warmup.cancel()
+                await asyncio.gather(warmup, return_exceptions=True)
+
+    def capability_ids(self) -> list[str]:
+        capabilities = super().capability_ids()
+        if self.verifier is not None and self.identity_models is not None:
+            capabilities.append("household_identity")
+        return capabilities
+
+    async def _load_identity_models(self) -> None:
+        if not callable(getattr(self.robot.media, "get_frame", None)) or self.verifier is None:
+            return
+        while self.authenticated.is_set() and self.identity_models is None:
+            try:
+                self.identity_models = await asyncio.to_thread(
+                    BiometricModels, self.verifier_path.parent / "identity-models"
+                )
+            except Exception as error:
+                LOGGER.warning("Reachy identity models unavailable: %s", type(error).__name__)
+                await asyncio.sleep(90)
+        if self.authenticated.is_set() and self.identity_models is not None:
+            LOGGER.info("Reachy household face and speaker models are ready")
+            await self.send_capabilities()
+
+    def _household_allowed(self) -> bool:
+        return (
+            self._accept_wake()
+            and self._privacy["identityEnabled"]
+            and self.identity_models is not None
+        )
+
+    def _identity_frame(self):
+        if self._privacy["cameraEnabled"] and self._household_allowed():
+            return self.robot.media.get_frame()
+        return None
+
+    def _identity_sample(self) -> IdentityCapture | None:
+        if self._household_allowed() and self.identity_models is not None:
+            frame = self._identity_frame if self._privacy["cameraEnabled"] else None
+            return IdentityCapture(self.identity_models, frame, self._household_allowed)
+        return None
+
+    async def _take_identity_evidence(self) -> dict | None:
+        sample, self.identity_capture = self.identity_capture, None
+        if sample is None:
+            return None
+        try:
+            return await sample.finish()
+        except (RuntimeError, ValueError, OSError):
+            LOGGER.warning("Reachy could not calculate identity for this turn")
+            return None
+
+    async def _household_turn(self, text: str, wake_word: str) -> str:
+        if not self._household_allowed():
+            return "Household recognition is unavailable. Check Household profiles in HomeBrain."
+        if not self.config.http_base_url.startswith("https://"):
+            return "I need a secure HomeBrain connection for household recognition."
+        timeout = aiohttp.ClientTimeout(total=10, connect=4)
+        try:
+            evidence = await self._take_identity_evidence()
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                result = await household_request(session, self.config, {
+                    "wakeWord": wake_word, "text": text, "evidence": evidence,
+                })
+                for _ in range(3):
+                    if not result.get("capture"):
+                        break
+                    prompt = str(result["answer"])
+                    self.handler.reply_started_at = None
+                    await self.handler._receive_reply(prompt, wake_word)
+                    if self.handler.reply_started_at is None:
+                        return "I could not play the verification prompt. Please try again."
+                    async with asyncio.timeout(12):
+                        while (
+                            self.handler.playback_pending_frames
+                            or time.monotonic() < self.handler.playback_until + ECHO_TAIL_SECONDS
+                        ):
+                            await asyncio.sleep(0.05)
+                    sample = self._identity_sample()
+                    if sample is None or self.verifier is None:
+                        return "Household recognition became unavailable."
+                    await asyncio.to_thread(self._play_ready_chime)
+                    await asyncio.sleep(0.18)
+                    self.private_capture = sample
+                    try:
+                        await asyncio.sleep(CAPTURE_SECONDS)
+                        pcm = sample.pcm.snapshot()
+                        evidence = await sample.finish()
+                        said = await asyncio.to_thread(local_phrase, self.verifier, pcm)
+                    finally:
+                        self.private_capture = None
+                        sample.clear()
+                    if not self._household_allowed():
+                        return "Household recognition became unavailable."
+                    result = await household_request(session, self.config, {
+                        "wakeWord": wake_word, "id": result["capture"]["id"],
+                        "said": said, "evidence": evidence,
+                    })
+                return str(result.get("answer") or "I could not complete the household request.")
+        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, RuntimeError) as error:
+            LOGGER.warning("Reachy household request failed: %s", type(error).__name__)
+            return "I could not complete the household request. Please try again."
 
     async def _run_voice_audio(self, stop_event: Event) -> None:
         tasks = [
@@ -165,7 +279,7 @@ class WakeConversationClient(HomeBrainClient):
         try:
             while True:
                 await asyncio.sleep(MOTION_INTERVAL)
-                active = self.handler.reply_wake_word is not None
+                active = self.handler.reply_wake_word is not None and not self.handler.household_active
                 if active and not was_active and gesture is None:
                     gesture = await asyncio.to_thread(self.controller.begin_conversation_motion)
                     if gesture is not None:
@@ -238,6 +352,11 @@ class WakeConversationClient(HomeBrainClient):
         super()._disable_software_privacy()
 
     def _clear_wake_history(self) -> None:
+        for sample in (self.identity_capture, self.private_capture):
+            if sample is not None:
+                sample.clear()
+        self.identity_capture = None
+        self.private_capture = None
         if self.confirmation is not None:
             self.confirmation.cancel()
             self.confirmation = None
@@ -255,6 +374,7 @@ class WakeConversationClient(HomeBrainClient):
         self.wake_candidate = None
         self.follow_up = None
         self.follow_up_voice = None
+        self.follow_up_audio.clear()
         if self.verifier is not None:
             self.verifier.reset()
 
@@ -286,6 +406,9 @@ class WakeConversationClient(HomeBrainClient):
             self.rearm_at = now + ECHO_TAIL_SECONDS
             self._clear_wake_history()
             return
+        if self.private_capture is not None:
+            self.private_capture.feed(pcm)
+            return
         if self.handler.reply_wake_word is not None:
             await self._continue_turn(pcm, now)
             return
@@ -293,6 +416,18 @@ class WakeConversationClient(HomeBrainClient):
             now < max(self.rearm_at, self.handler.playback_until + ECHO_TAIL_SECONDS)
             or self.handler.playback_pending_frames
         ):
+            return
+        if self.follow_up is not None and now > self.follow_up[1]:
+            self.follow_up = None
+            self.follow_up_audio.clear()
+        if self.follow_up is not None and self._household_allowed():
+            phrase = self.follow_up[0]
+            threshold = self.verifier.command_threshold()
+            onset = self.follow_up_audio.voice_onset(
+                pcm, lambda audio: np.count_nonzero(self.verifier.voiced_frames(audio, threshold)[-12:]) >= 8
+            )
+            if onset is not None:
+                await self._start_turn(phrase, onset, acknowledged=False)
             return
         if self.wake_candidate is not None:
             self.following_audio.append_until_full(pcm)
@@ -344,6 +479,7 @@ class WakeConversationClient(HomeBrainClient):
             return
         self.follow_up = None
         self.handler.begin_turn(phrase, follow_up=not acknowledged)
+        self.identity_capture = self._identity_sample()
         self.command_threshold = self.verifier.command_threshold()
         self.verifier.reset()
         self.command_voice_frames = 0
@@ -404,6 +540,8 @@ class WakeConversationClient(HomeBrainClient):
             LOGGER.info("Transcription completed for %s", handler.reply_wake_word)
             self.capture_reported = True
             self.reply_start_deadline = now + STOCK_REPLY_START_TIMEOUT_SECONDS
+        if handler.household_active:
+            return
         if handler.command_ready and await self._listen_during_reply(pcm):
             return
         if not handler.command_ready and now < self.capture_deadline:
@@ -445,7 +583,8 @@ class WakeConversationClient(HomeBrainClient):
         self.rearm_at = max(now, handler.playback_until) + ECHO_TAIL_SECONDS
         self._clear_wake_history()
         if continuing_phrase is not None:
-            self.follow_up = (continuing_phrase, self.rearm_at + FOLLOW_UP_SECONDS)
+            window = HOUSEHOLD_FOLLOW_UP_SECONDS if self._household_allowed() else FOLLOW_UP_SECONDS
+            self.follow_up = (continuing_phrase, self.rearm_at + window)
         if self.wake_word is not None:
             self.wake_word.resume()
         if not finished_reply:
@@ -578,6 +717,8 @@ class WakeConversationClient(HomeBrainClient):
             return
         if pcm and not self.capture_flushed:
             self._measure_command_audio(pcm)
+            if self.identity_capture is not None:
+                self.identity_capture.feed(pcm)
         self.transcription_buffer.append_until_full(pcm)
         if self._transcription_ready() and len(self.transcription_buffer):
             buffered = self.transcription_buffer.snapshot()

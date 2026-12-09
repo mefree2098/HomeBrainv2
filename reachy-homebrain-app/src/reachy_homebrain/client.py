@@ -109,6 +109,7 @@ class HomeBrainClient:
             "wakeWordEnabled": False,
             "microphoneEnabled": False,
             "cameraEnabled": False,
+            "identityEnabled": False,
             "presenceDetectionEnabled": False,
             "snapshotEnabled": False,
             "speechDirectionEnabled": False,
