@@ -133,6 +133,33 @@ test('local hub aliases share the HomeBrain recovery policy', async (t) => {
   assert.doesNotMatch(tools, /health_fails|health_interval/);
 });
 
+test('Perpetual Records aliases tolerate one failed health check on Freestone', async (t) => {
+  const hostnames = ['perpetualrecords.net', 'www.perpetualrecords.net', 'perpetualrecords.ntechr.com'];
+  const routes = [...hostnames, 'other.example.com'].map((hostname) => ({
+    hostname,
+    platformKey: 'custom',
+    upstreamProtocol: 'http',
+    upstreamHost: '127.0.0.1',
+    upstreamPort: 18086,
+    healthCheckPath: '/api/health',
+    tlsMode: 'automatic'
+  }));
+  t.mock.method(ReverseProxySettings, 'getSettings', async () => createSettings());
+  t.mock.method(ReverseProxyRoute, 'find', () => ({
+    sort: () => ({ lean: async () => routes })
+  }));
+
+  const { caddyfile } = await reverseProxyService.buildDesiredConfig();
+  for (const hostname of hostnames) {
+    const [, block] = caddyfile.split(`\n${hostname} {\n`);
+    const config = block.split('\n}')[0];
+    assert.match(config, /health_uri "\/api\/health"/);
+    assert.match(config, /health_fails 2\n/);
+  }
+  const [, other] = caddyfile.split('\nother.example.com {\n');
+  assert.doesNotMatch(other.split('\n}')[0], /health_fails/);
+});
+
 test('buildDesiredConfig gives the managed Alexa broker a fast health recovery cadence', async (t) => {
   const originalGetSettings = ReverseProxySettings.getSettings;
   const originalFind = ReverseProxyRoute.find;

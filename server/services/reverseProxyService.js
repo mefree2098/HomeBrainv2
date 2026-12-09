@@ -62,6 +62,11 @@ const ROUTE_PRESETS = Object.freeze({
 });
 
 const DEFAULT_PUBLIC_HOSTNAME = 'example.com';
+const PERPETUAL_RECORDS_HOSTNAMES = new Set([
+  'perpetualrecords.net',
+  'www.perpetualrecords.net',
+  'perpetualrecords.ntechr.com'
+]);
 
 function trimString(value, fallback = '') {
   if (typeof value !== 'string') {
@@ -600,7 +605,8 @@ function buildSiteBlock(route, settings) {
   // Public proxies connect over loopback too. Never expose process-internal APIs.
   lines.push('    @internal path /internal /internal/*');
   lines.push('    respond @internal 404');
-  lines.push(`    reverse_proxy ${quoteCaddy(buildUpstreamUrl(route))} {`);
+  const upstream = buildUpstreamUrl(route);
+  lines.push(`    reverse_proxy ${quoteCaddy(upstream)} {`);
   const hub = ROUTE_PRESETS.homebrain;
   const sameHost = route.upstreamHost === hub.upstreamHost ||
     (isLoopbackHost(route.upstreamHost) && isLoopbackHost(hub.upstreamHost));
@@ -619,6 +625,10 @@ function buildSiteBlock(route, settings) {
     lines.push('      }');
   } else {
     lines.push(`      health_uri ${quoteCaddy(normalizePath(route.healthCheckPath || '/', '/'))}`);
+    if (upstream === 'http://127.0.0.1:18086' && PERPETUAL_RECORDS_HOSTNAMES.has(route.hostname)) {
+      // A single missed probe on the shared Jetson can eject the only origin.
+      lines.push('      health_fails 2');
+    }
   }
   if (route.useUpstreamHostHeader) {
     lines.push('      header_up Host {upstream_hostport}');
