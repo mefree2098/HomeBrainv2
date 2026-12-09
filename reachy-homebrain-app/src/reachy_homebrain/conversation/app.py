@@ -35,6 +35,7 @@ from .biometrics import BiometricModels
 from .household import (
     CAPTURE_SECONDS,
     CODE_CAPTURE_SECONDS,
+    ENROLLMENT_SAMPLE_SECONDS,
     FollowUpAudio,
     HouseholdCaptureError,
     IdentityCapture,
@@ -192,10 +193,11 @@ class WakeConversationClient(HomeBrainClient):
             return self.robot.media.get_frame()
         return None
 
-    def _identity_sample(self, *, digits: bool = False) -> IdentityCapture | None:
+    def _identity_sample(
+        self, *, digits: bool = False, duration: float = CAPTURE_SECONDS
+    ) -> IdentityCapture | None:
         if self._household_allowed() and self.identity_models is not None:
             frame = self._identity_frame if self._privacy["cameraEnabled"] and not digits else None
-            duration = CODE_CAPTURE_SECONDS if digits else CAPTURE_SECONDS
             return IdentityCapture(self.identity_models, frame, self._household_allowed, duration=duration)
         return None
 
@@ -210,7 +212,7 @@ class WakeConversationClient(HomeBrainClient):
             return None
 
     async def _capture_household_reply(
-        self, prompt: str, wake_word: str, digits: bool
+        self, prompt: str, wake_word: str, kind: str | None
     ) -> tuple[str, dict | None]:
         self.handler.reply_started_at = None
         await self.handler._receive_reply(prompt, wake_word)
@@ -222,14 +224,18 @@ class WakeConversationClient(HomeBrainClient):
                 or time.monotonic() < self.handler.playback_until + ECHO_TAIL_SECONDS
             ):
                 await asyncio.sleep(0.05)
-        sample = self._identity_sample(digits=digits)
+        digits = kind == "enrollment_code"
+        duration = {
+            "enrollment_code": CODE_CAPTURE_SECONDS, "enrollment_sample": ENROLLMENT_SAMPLE_SECONDS,
+        }.get(kind, CAPTURE_SECONDS)
+        sample = self._identity_sample(digits=digits, duration=duration)
         if sample is None or self.verifier is None:
             raise HouseholdCaptureError("Household recognition became unavailable.")
         await asyncio.to_thread(self._play_ready_chime)
         await asyncio.sleep(0.18)
         self.private_capture = sample
         try:
-            await asyncio.sleep(CODE_CAPTURE_SECONDS if digits else CAPTURE_SECONDS)
+            await asyncio.sleep(duration)
             pcm = sample.pcm.snapshot()
             evidence = None if digits else await sample.finish()
             said = await asyncio.to_thread(local_phrase, self.verifier, pcm, digits=digits)
@@ -252,8 +258,8 @@ class WakeConversationClient(HomeBrainClient):
                 async def submit(payload: dict) -> dict:
                     return await household_request(session, self.config, {"wakeWord": wake_word, **payload})
 
-                async def capture_reply(prompt: str, digits: bool) -> tuple[str, dict | None]:
-                    return await self._capture_household_reply(prompt, wake_word, digits)
+                async def capture_reply(prompt: str, kind: str | None) -> tuple[str, dict | None]:
+                    return await self._capture_household_reply(prompt, wake_word, kind)
 
                 return await run_household_turn(submit, capture_reply, text, evidence)
         except HouseholdCaptureError as error:

@@ -1386,8 +1386,8 @@ export default function ReachyMini() {
             </Alert>
           ) : null}
 
-          <div className="grid gap-6 2xl:grid-cols-[minmax(0,1.15fr)_minmax(360px,0.85fr)]">
-            <div className="space-y-6">
+          <div className="grid items-start grid-cols-[repeat(auto-fit,minmax(min(100%,26rem),1fr))] gap-6">
+            <div className="min-w-0 space-y-6">
               <Card className="bg-white/80 shadow-lg dark:bg-slate-900/70">
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
@@ -1413,7 +1413,7 @@ export default function ReachyMini() {
 
                   <Separator />
 
-                  <div className="grid gap-6 lg:grid-cols-2">
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-6">
                     <div>
                       <div className="mb-3 flex items-center justify-between gap-3">
                         <div>
@@ -1490,7 +1490,7 @@ export default function ReachyMini() {
 
                   <Separator />
 
-                  <div className="grid gap-5 lg:grid-cols-3">
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-5">
                     <div className="space-y-3 rounded-xl border border-border/60 bg-background/50 p-4">
                       <div className="flex items-center justify-between gap-3">
                         <div>
@@ -1577,7 +1577,7 @@ export default function ReachyMini() {
                         {runtime.faceTracking === true ? "Tracking is active" : runtime.faceTracking === false ? "Tracking is stopped" : "State not reported"}
                       </p>
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <Button
                         type="button"
                         variant="outline"
@@ -1616,7 +1616,7 @@ export default function ReachyMini() {
 
                   <Separator />
 
-                  <div className="grid gap-5 lg:grid-cols-2">
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-5">
                     <div className="space-y-3">
                       <div className="flex items-center gap-2">
                         <SmilePlus className="h-4 w-4 text-cyan-500" />
@@ -1660,28 +1660,6 @@ export default function ReachyMini() {
                 </CardContent>
               </Card>
 
-              <Card className="border-violet-500/15 bg-white/80 shadow-lg dark:bg-slate-900/70">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2"><AppWindow className="h-5 w-5 text-violet-500" /> App ownership</CardTitle>
-                  <CardDescription>Reachy allows one managed app to own the robot at a time.</CardDescription>
-                </CardHeader>
-                <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <p className="text-sm font-medium">{activeApp}</p>
-                    <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted-foreground">
-                      {activeApp === "Not reported"
-                        ? "Reachy has not reported its current managed-app owner. Releasing still requests a safe HomeBrain handoff."
-                        : "Release HomeBrain before opening another Reachy app. Voice, sensing, and HomeBrain motion controls stop until this integration is started again."}
-                    </p>
-                  </div>
-                  <Button variant="outline" disabled={!online || !supportsAction("release_app") || robotControlsBlocked} onClick={() => setConfirmRelease(true)} className="shrink-0 gap-2">
-                    <AppWindow className="h-4 w-4" /> Release Reachy
-                  </Button>
-                </CardContent>
-              </Card>
-            </div>
-
-            <div className="space-y-6">
               <Card className="bg-white/80 shadow-lg dark:bg-slate-900/70">
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2"><Volume2 className="h-5 w-5 text-cyan-500" /> Audio</CardTitle>
@@ -1821,6 +1799,21 @@ export default function ReachyMini() {
                   </label>
                 </CardContent>
               </Card>
+            </div>
+
+            <div className="min-w-0 space-y-6">
+              <ReachyHouseholdCard
+                key={`household-${actualSelectedId}`}
+                deviceId={actualSelectedId}
+                enabled={selectedDevice.settings?.identityEnabled === true}
+                sensorsEnabled={appliedSettings.microphoneEnabled && appliedSettings.wakeWordEnabled}
+                cameraEnabled={appliedSettings.cameraEnabled}
+                onEnabledChange={async identityEnabled => {
+                  const response = await updateReachyMiniSettings(actualSelectedId, { identityEnabled })
+                  if (!response.device) throw new Error("HomeBrain did not confirm the recognition setting.")
+                  setDevices(current => mergeDevice(current, response.device))
+                }}
+              />
 
               <Card className="bg-white/80 shadow-lg dark:bg-slate-900/70">
                 <CardHeader>
@@ -1963,41 +1956,50 @@ export default function ReachyMini() {
                   </Button>
                 </CardContent>
               </Card>
-
-              <ReachyHouseholdCard
-                key={`household-${actualSelectedId}`}
-                deviceId={actualSelectedId}
-                enabled={selectedDevice.settings?.identityEnabled === true}
-                sensorsEnabled={appliedSettings.microphoneEnabled && appliedSettings.wakeWordEnabled}
-                cameraEnabled={appliedSettings.cameraEnabled}
-                onEnabledChange={async identityEnabled => {
-                  const response = await updateReachyMiniSettings(actualSelectedId, { identityEnabled })
-                  if (!response.device) throw new Error("HomeBrain did not confirm the recognition setting.")
-                  setDevices(current => mergeDevice(current, response.device))
-                }}
-              />
-
-              <ReachyConversationSettingsCard
-                key={actualSelectedId}
-                deviceId={actualSelectedId}
-                supportedWakeWords={selectedDevice.supportedWakeWords}
-              />
-
-              <Card className="border-red-500/20 bg-red-500/[0.04]">
-                <CardHeader>
-                  <CardTitle className="text-base text-red-700 dark:text-red-300">Identity & recovery</CardTitle>
-                  <CardDescription>Credential rotation disconnects an unclaimed setup. Removal revokes this robot identity.</CardDescription>
-                </CardHeader>
-                <CardContent className="flex flex-wrap gap-2">
-                  <Button variant="outline" disabled={controlsBusy} onClick={() => setConfirmReissue(true)} className="gap-2">
-                    <KeyRound className="h-4 w-4" /> Reissue setup
-                  </Button>
-                  <Button variant="destructive" disabled={controlsBusy} onClick={() => setConfirmDelete(true)} className="gap-2">
-                    <Trash2 className="h-4 w-4" /> Remove Reachy
-                  </Button>
-                </CardContent>
-              </Card>
             </div>
+          </div>
+
+          <ReachyConversationSettingsCard
+            key={actualSelectedId}
+            deviceId={actualSelectedId}
+            supportedWakeWords={selectedDevice.supportedWakeWords}
+          />
+
+          <div className="grid items-start grid-cols-[repeat(auto-fit,minmax(min(100%,26rem),1fr))] gap-6">
+            <Card className="border-violet-500/15 bg-white/80 shadow-lg dark:bg-slate-900/70">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><AppWindow className="h-5 w-5 text-violet-500" /> App ownership</CardTitle>
+                <CardDescription>Reachy allows one managed app to own the robot at a time.</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-sm font-medium">{activeApp}</p>
+                  <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted-foreground">
+                    {activeApp === "Not reported"
+                      ? "Reachy has not reported its current managed-app owner. Releasing still requests a safe HomeBrain handoff."
+                      : "Release HomeBrain before opening another Reachy app. Voice, sensing, and HomeBrain motion controls stop until this integration is started again."}
+                  </p>
+                </div>
+                <Button variant="outline" disabled={!online || !supportsAction("release_app") || robotControlsBlocked} onClick={() => setConfirmRelease(true)} className="shrink-0 gap-2">
+                  <AppWindow className="h-4 w-4" /> Release Reachy
+                </Button>
+              </CardContent>
+            </Card>
+
+            <Card className="border-red-500/20 bg-red-500/[0.04]">
+              <CardHeader>
+                <CardTitle className="text-base text-red-700 dark:text-red-300">Identity & recovery</CardTitle>
+                <CardDescription>Credential rotation disconnects an unclaimed setup. Removal revokes this robot identity.</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                <Button variant="outline" disabled={controlsBusy} onClick={() => setConfirmReissue(true)} className="gap-2">
+                  <KeyRound className="h-4 w-4" /> Reissue setup
+                </Button>
+                <Button variant="destructive" disabled={controlsBusy} onClick={() => setConfirmDelete(true)} className="gap-2">
+                  <Trash2 className="h-4 w-4" /> Remove Reachy
+                </Button>
+              </CardContent>
+            </Card>
           </div>
         </>
       )}
