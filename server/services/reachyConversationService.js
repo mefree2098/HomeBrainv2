@@ -421,7 +421,7 @@ async function invoke(device, input, options = {}) {
       output = await answerMotion(device, input.question, settings, robot, motion, { ...options, voice: true, bodyPrompt });
     } else {
       answerMode = 'text';
-      const connected = options.authorizeMotion || (() => false);
+      const connected = options.authorizeIdentity || (() => false);
       const person = household && wakeWord
         ? await reachyHousehold.recognize(device, options.evidence, connected)
         : null;

@@ -830,7 +830,7 @@ router.post('/:deviceId/household/turn', conversationRateLimit, async (req, res)
     const device = await authorizeSteadyReachyDevice(req, res);
     if (!device) return undefined;
     reachyConversationService.wakeWordFor(device, req.body?.wakeWord ?? '', { requireListening: true });
-    const connected = reachyMiniService.bindCommandConnection(req.params.deviceId);
+    const connected = reachyMiniService.bindHouseholdConnection(req.params.deviceId);
     const result = await reachyHousehold.turn(device, req.body, connected);
     res.setHeader('Cache-Control', 'private, no-store');
     return res.json({ success: true, ...result });
@@ -844,10 +844,13 @@ router.post('/:deviceId/conversation/ask', conversationRateLimit, async (req, re
     const device = await authorizeSteadyReachyDevice(req, res);
     if (!device) return;
     const authorizeMotion = reachyMiniService.bindCommandConnection(req.params.deviceId);
+    const authorizeIdentity = reachyMiniService.bindHouseholdConnection(req.params.deviceId);
     return conversationReply(req, res, async options => {
       const result = await reachyConversationService.invoke(device, {
         operation: 'ask', question: req.body?.question
-      }, { ...options, wakeWord: req.body?.wakeWord, authorizeMotion, evidence: req.body?.evidence });
+      }, {
+        ...options, wakeWord: req.body?.wakeWord, authorizeMotion, authorizeIdentity, evidence: req.body?.evidence
+      });
       return {
         modelConfigured: result.modelConfigured,
         answer: result.answer,

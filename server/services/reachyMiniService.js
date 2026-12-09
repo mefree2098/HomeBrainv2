@@ -905,6 +905,20 @@ class ReachyMiniService {
       && transport?.isCurrentAuthenticatedConnection?.(deviceId, connection) === true;
   }
 
+  bindHouseholdConnection(deviceId) {
+    const connection = this.voiceWebSocket?.deviceConnections?.get?.(String(deviceId));
+    const revision = connection?.householdRevision;
+    const connected = this.bindCommandConnection(deviceId);
+    return () => connected() && connection.householdRevision === revision;
+  }
+
+  revokeHouseholdConnection(deviceId) {
+    const id = String(deviceId);
+    const connection = this.voiceWebSocket?.deviceConnections?.get?.(id);
+    if (connection) connection.householdRevision = Symbol();
+    reachyHousehold.invalidate(id);
+  }
+
   registerPendingCommand(deviceId, envelope, ttlMs) {
     let resolvePromise;
     let rejectPromise;
@@ -1560,7 +1574,7 @@ class ReachyMiniService {
       await reachySnapshotService.removeDevice(deviceId);
     }
 
-    if (!reachyHousehold.speakingDevice(device)) reachyHousehold.invalidate(String(deviceId));
+    if (!reachyHousehold.speakingDevice(device)) this.revokeHouseholdConnection(deviceId);
     const liveConnection = this.voiceWebSocket?.deviceConnections?.get?.(String(deviceId));
     if (liveConnection) liveConnection.device = device;
     if (!safeSettings.microphoneEnabled || !safeSettings.wakeWordEnabled) {
@@ -2145,6 +2159,7 @@ class ReachyMiniService {
     // epoch. An upload admitted from the prior state is then invalidated by
     // the purge, while any later upload sees the persisted privacy fault.
     if (privacyFaultChanged) {
+      this.revokeHouseholdConnection(deviceId);
       await reachySnapshotService.removeDevice(deviceId);
     }
     await this.upsertMirroredDevice(device, { online: true, state: nextState });
@@ -2269,6 +2284,7 @@ class ReachyMiniService {
     // Keep the same persistence-then-purge ordering as runtime_status so
     // there is no epoch at which an old permission snapshot can be adopted.
     if (privacyFaultChanged) {
+      this.revokeHouseholdConnection(deviceId);
       await reachySnapshotService.removeDevice(deviceId);
     }
     await this.upsertMirroredDevice(device, { online: event.eventType !== 'offline', state: nextState });

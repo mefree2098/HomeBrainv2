@@ -405,7 +405,7 @@ class ReachyHouseholdService {
       this.users.exists({ _id: actorId, role: ROLES.ADMIN, isActive: true, isReadOnly: { $ne: true } }),
       this.devices.findOne({ _id: item.doorId, type: 'lock', isActive: { $ne: false } }).select('name').lean()
     ]);
-    if (!speakingDevice(device) || !person || !actor || !door || !item.connected()
+    if (!speakingDevice(device) || !person || !actor || door?.name !== item.doorName || !item.connected()
       || this.current(this.approvals, deviceId) !== item) throw problem(409, 'This door request is no longer authorized.');
     this.approvals.delete(deviceId);
     await control(item.doorId, item.action, undefined, { command: {
