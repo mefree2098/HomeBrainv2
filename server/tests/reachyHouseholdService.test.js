@@ -132,6 +132,62 @@ test('enrollment requires an admin invitation, its code, matching modalities, an
   assert.equal(rows.length, 0);
 });
 
+test('enrollment can recover from a misheard code and retry a sample without restarting', async () => {
+  const { device, service, rows, turn, finish } = fixtures();
+  const { code } = await service.invite(device, OWNER, { name: 'Riley', role: 'member', memoryEnabled: true });
+  const start = await turn({ text: 'Let me introduce you to Riley', enrollmentVersion: 2 });
+  assert.equal(start.capture.kind, 'enrollment_code');
+
+  const retryCode = await finish(start, '');
+  assert.equal(retryCode.capture.kind, 'enrollment_code');
+  assert.notEqual(retryCode.capture.id, start.capture.id);
+  assert.match(retryCode.answer, /repeat all six digits/);
+  assert.ok(!retryCode.answer.includes(code));
+  assert.equal((await finish(start, code)).capture, undefined);
+
+  const front = await finish(retryCode, code);
+  assert.notEqual(front.capture.kind, 'enrollment_code');
+  assert.match(front.answer, /look straight at me/);
+  assert.equal(rows.length, 0);
+  const retryFace = await finish(front, service.words(), { ...evidence(1, 1), face: null });
+  assert.match(retryFace.answer, /clearer view of one face/);
+  const retryVoice = await finish(retryFace, service.words(), { ...evidence(1, 1), voice: null });
+  assert.match(retryVoice.answer, /clearer voice sample/);
+  const up = await finish(retryVoice, service.words(), evidence(1, 1, 0.52));
+  assert.match(up.answer, /up/);
+  const retryPose = await finish(up, service.words(), evidence(1, 1, 0.52));
+  assert.match(retryPose.answer, /more head movement/);
+  assert.notEqual(retryPose.capture.id, up.capture.id);
+  const down = await finish(retryPose, service.words(), evidence(1, 1, 0.39));
+  assert.match(down.answer, /down/);
+  const completed = await finish(down, service.words(), evidence(1, 1, 0.65));
+  assert.match(completed.answer, /saved your face and voice profile/);
+  assert.equal(completed.capture, undefined);
+  assert.equal(rows.length, 1);
+});
+
+test('enrollment code retries remain limited and pending samples expire with the invitation', async () => {
+  const { device, service, rows, turn, finish, advance } = fixtures();
+  const introduction = { text: 'Let me introduce you to Riley', enrollmentVersion: 2 };
+  const invitation = () => service.invite(device, OWNER, { name: 'Riley', role: 'member', memoryEnabled: false });
+  await invitation();
+  let challenge = await turn(introduction);
+  for (let attempt = 0; attempt < 3; attempt++) challenge = await finish(challenge, 'wrong code');
+  assert.equal(challenge.capture, undefined);
+  assert.match(challenge.answer, /Create a new enrollment code/);
+  assert.match((await turn(introduction)).answer, /admin needs to invite/);
+
+  const { code } = await invitation();
+  advance(10 * 60_000 - 5000);
+  challenge = await turn(introduction);
+  const front = await finish(challenge, code);
+  advance(6000);
+  const expired = await finish(front, service.words(), evidence(1, 1));
+  assert.equal(expired.capture, undefined);
+  assert.match(expired.answer, /Create a new enrollment code/);
+  assert.equal(rows.length, 0);
+});
+
 test('door approval is bound to the linked administrator and consumed before control', async () => {
   const { service, device, turn, finish, enroll } = fixtures();
   await enroll('Matt', 'admin', 0);

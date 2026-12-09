@@ -12,13 +12,23 @@ const { problem } = require('./siriCommandService');
 const LIMIT = 16;
 const INVITE_MS = 10 * 60_000;
 const STEP_MS = 60_000;
+const ENROLLMENT_ATTEMPTS = 3;
 const DENIED = 'I need a face and voice match from an enrolled Reachy administrator with permission for that door action.';
 const DOOR_ACTIONS = ['lock', 'unlock'];
 const ACTIVE_ADMINS = {
   role: ROLES.ADMIN, isActive: true, isReadOnly: { $ne: true },
   ...buildPlatformAccessQuery(USER_PLATFORMS.HOMEBRAIN)
 };
-const RETRY = 'I could not verify that sample. Please speak clearly and try again.';
+const RETRY = 'I could not verify that sample. Please start the request again.';
+const NEW_CODE = 'Create a new enrollment code in HomeBrain, then say your introduction again.';
+const ENROLLMENT_RETRY = {
+  code: 'I could not verify the code.',
+  words: 'I did not catch the whole phrase.',
+  face: 'I need a clearer view of one face. Move closer and make sure the light is on your face.',
+  voice: 'I need a clearer voice sample. Speak the whole phrase at a steady pace.',
+  identity: 'I could not match that sample to the first one. Make sure the same person is still speaking.',
+  pose: 'I need more head movement. Hold the new position while you say the phrase.'
+};
 const POSES = ['Look straight at me', 'Tilt your head slightly up', 'Tilt your head slightly down'];
 const WORDS = 'apple beach blue boat candle castle circle cloud coast dance field forest garden green hill island leaf lemon moon music ocean orange paint peach pencil river robin silver sky snow stone train'.split(' ');
 const DIGITS = 'zero one two three four five six seven eight nine'.split(' ');
@@ -245,7 +255,7 @@ class ReachyHouseholdService {
     if (await this.people.countDocuments({ deviceId }) >= LIMIT) throw problem(409, 'This Reachy already has 16 people.');
     const code = String(crypto.randomInt(100000, 1000000));
     const item = this.put(this.invites, deviceId, {
-      id, name, code, attempts: 3, samples: [], memoryEnabled: input.memoryEnabled,
+      id, name, code, attempts: ENROLLMENT_ATTEMPTS, samples: [], memoryEnabled: input.memoryEnabled,
       adminUserId: role === 'admin' ? actorId : null
     }, INVITE_MS);
     this.steps.delete(deviceId);
@@ -319,15 +329,43 @@ class ReachyHouseholdService {
     return { answer: prompt, capture: { id: capture.id } };
   }
 
-  enrollmentStep(deviceId, invite, connected) {
+  enrollmentStep(deviceId, invite, connected, options = {}) {
     const index = invite.samples.length;
-    const digits = index === 0;
+    const { version = 1, digits = index === 0, attempts = ENROLLMENT_ATTEMPTS, reason } = options;
     const phrase = digits ? invite.code : this.words();
     const memory = invite.memoryEnabled ? ' I will also remember key things you share.' : '';
-    const prompt = digits
-      ? `If you agree to save your face and voice profile, ${POSES[index].toLowerCase()}. After the chime, say just the six digits from HomeBrain, one at a time.${memory}`
-      : `${POSES[index]}. After the chime, say these words: ${phrase}.`;
-    return this.step(deviceId, { kind: 'enroll', invite, connected, digits }, prompt, phrase);
+    const codePrompt = reason ? 'After the chime, repeat all six digits one at a time.'
+      : 'After the chime, say the six digits from HomeBrain one at a time.';
+    let prompt;
+    if (digits) {
+      const consent = version === 2 ? 'If you agree to save your face and voice profile, get ready to read your code.'
+        : 'If you agree to save your face and voice profile, look straight at me.';
+      prompt = (reason ? ENROLLMENT_RETRY[reason] : consent + memory) + ' ' + codePrompt;
+    } else {
+      const instruction = index === 0 && version === 2
+        ? 'Stand about a foot and a half from my camera, by yourself, and look straight at me.' : POSES[index] + '.';
+      prompt = [reason && ENROLLMENT_RETRY[reason], instruction, `After the chime, say: ${phrase}.`].filter(Boolean).join(' ');
+    }
+    const result = this.step(deviceId, { kind: 'enroll', invite, connected, digits, version, attempts }, prompt, phrase);
+    if (digits && version === 2) result.capture.kind = 'enrollment_code';
+    return result;
+  }
+
+  retryEnrollment(deviceId, step, connected, reason) {
+    const { invite, digits, version } = step;
+    if (digits && (reason === 'code' || version === 1) && --invite.attempts <= 0) {
+      this.invites.delete(deviceId);
+      this.audit('enrollment_attempt_failed', deviceId, { stage: 'code', reason, willRetry: false });
+      return reply(version === 2 ? ENROLLMENT_RETRY.code + ' ' + NEW_CODE : RETRY);
+    }
+    const attempts = step.attempts - 1;
+    const willRetry = version === 2 && attempts > 0 && connected() && this.current(this.invites, deviceId) === invite;
+    this.audit('enrollment_attempt_failed', deviceId, {
+      stage: digits ? 'code' : 'sample', sampleIndex: invite.samples.length, reason, willRetry
+    });
+    if (willRetry) return this.enrollmentStep(deviceId, invite, connected, { version, digits, attempts, reason });
+    if (version !== 2) return reply(RETRY);
+    return reply(ENROLLMENT_RETRY[reason] + ' Say your introduction again to restart enrollment.');
   }
 
   words() {
@@ -359,7 +397,7 @@ class ReachyHouseholdService {
         return reply('A HomeBrain admin needs to invite this person from Reachy Mini, Household profiles.');
       }
       invite.samples = [];
-      return this.enrollmentStep(deviceId, invite, connected);
+      return this.enrollmentStep(deviceId, invite, connected, { version: input.enrollmentVersion === 2 ? 2 : 1 });
     }
     const policy = command.kind === 'lock' ? 'admin' : command.kind === 'purge' ? 'verification' : 'conversation';
     const person = await this.recognize(device, input.evidence, connected, policy);
@@ -394,18 +432,27 @@ class ReachyHouseholdService {
     const observed = observation(input.evidence, device.settings.reachy.safeSettings.cameraEnabled === true);
     const spoken = typeof input.said === 'string' && input.said.length <= 100 ? normalize(input.said) : '';
     const normalized = step.digits ? spoken.split(' ').map(value => {
-      const index = DIGITS.indexOf(value);
+      const index = value === 'oh' ? 0 : DIGITS.indexOf(value);
       return index < 0 ? (/^\d{1,6}$/.test(value) ? value : '?') : String(index);
     }).join('') : spoken;
     if (['cancel', 'stop', 'stop listening'].includes(spoken)) return reply('I cancelled the verification.');
-    if (!observed || !same(normalized, step.phrase)) {
-      if (step.digits && --step.invite.attempts <= 0) this.invites.delete(deviceId);
-      return reply(RETRY);
-    }
     const stillCurrent = () => connected() && step.connected() && step.expiresAt > this.now();
+    const phraseMatches = same(normalized, step.phrase);
     if (step.kind === 'enroll') {
-      return observed.face && observed.voice ? this.finishEnrollment(device, step.invite, observed, stillCurrent) : reply(RETRY);
+      if (!device.settings.reachy.safeSettings.cameraEnabled) return reply('Enable the camera and start enrollment again.');
+      if (this.current(this.invites, deviceId) !== step.invite) return reply(NEW_CODE);
+      if (!phraseMatches) {
+        return this.retryEnrollment(deviceId, step, connected, step.digits ? 'code' : 'words');
+      }
+      if (step.digits && step.version === 2) {
+        return this.enrollmentStep(deviceId, step.invite, connected, { version: 2, digits: false });
+      }
+      if (!observed?.face || !observed.voice) {
+        return this.retryEnrollment(deviceId, step, connected, !observed?.face ? 'face' : 'voice');
+      }
+      return this.finishEnrollment(device, step, observed, stillCurrent, connected);
     }
+    if (!observed || !phraseMatches) return reply(RETRY);
     const person = await this.recognize(device, input.evidence, stillCurrent, step.kind === 'lock' ? 'admin' : 'verification');
     if (!stillCurrent() || person?._id !== step.personId || person.enrollmentId !== step.enrollmentId) return reply(RETRY);
     if (step.kind === 'purge') {
@@ -431,16 +478,25 @@ class ReachyHouseholdService {
     return reply(`I recognized you, ${person.name}. Approve ${step.action} for ${step.door.name} in HomeBrain under Reachy Mini, Household profiles.`);
   }
 
-  async finishEnrollment(device, invite, sample, connected) {
+  async finishEnrollment(device, step, sample, stillCurrent, connected) {
     const deviceId = identifier(device);
-    const active = () => this.current(this.invites, deviceId) === invite && connected();
+    const { invite, version } = step;
+    const active = () => this.current(this.invites, deviceId) === invite && stillCurrent();
     if (!active()) return reply(RETRY);
     const front = invite.samples[0];
     const direction = invite.samples.length === 1 ? -1 : 1;
-    if (front && (cosine(sample.face, front.face) < 0.47 || cosine(sample.voice, front.voice) < 0.57
-      || (sample.pitch - front.pitch) * direction < 0.045)) return reply(RETRY);
+    if (front) {
+      if (cosine(sample.face, front.face) < 0.47 || cosine(sample.voice, front.voice) < 0.57) {
+        return this.retryEnrollment(deviceId, step, connected, 'identity');
+      }
+      if ((sample.pitch - front.pitch) * direction < 0.045) {
+        return this.retryEnrollment(deviceId, step, connected, 'pose');
+      }
+    }
     invite.samples.push(sample);
-    if (invite.samples.length < POSES.length) return this.enrollmentStep(deviceId, invite, connected);
+    if (invite.samples.length < POSES.length) {
+      return this.enrollmentStep(deviceId, invite, connected, { version, digits: false });
+    }
 
     const key = await this.encryptionKey(true);
     if (!active()) return reply(RETRY);

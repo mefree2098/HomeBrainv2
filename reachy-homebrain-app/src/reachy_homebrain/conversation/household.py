@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 import aiohttp
 import numpy as np
@@ -15,7 +15,13 @@ from .biometrics import BiometricModels, Face
 
 SAMPLE_RATE = 16_000
 CAPTURE_SECONDS = 6.0
-CAPTURE_BYTES = round(SAMPLE_RATE * CAPTURE_SECONDS) * 2
+CODE_CAPTURE_SECONDS = 8.0
+# A code and three samples, each with up to three attempts.
+MAX_HOUSEHOLD_CAPTURES = 12
+ENROLLMENT_DIGITS = [
+    "zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "[unk]", "cancel", "stop", "stop listening",
+]
 HOUSEHOLD_REQUEST = re.compile(
     r"^(?:(?:can|could|would|will) you )?(?:please )?(?:"
     r"let me introduce you to\b|who am i\b|do you (?:know|recognize) me\b"
@@ -43,12 +49,13 @@ class FollowUpAudio:
 
 class IdentityCapture:
     def __init__(
-        self, models: BiometricModels, get_frame: Callable | None, allowed: Callable[[], bool]
+        self, models: BiometricModels, get_frame: Callable | None, allowed: Callable[[], bool],
+        *, duration: float = CAPTURE_SECONDS,
     ) -> None:
         self.models = models
         self.get_frame = get_frame
         self.allowed = allowed
-        self.pcm = PcmRingBuffer(CAPTURE_BYTES)
+        self.pcm = PcmRingBuffer(round(SAMPLE_RATE * duration) * 2)
         self.faces: list[Face] = []
         self.multiple = False
         self.pending: asyncio.Task | None = None
@@ -124,9 +131,33 @@ async def household_request(session: aiohttp.ClientSession, config, payload: dic
         return body
 
 
-def local_phrase(verifier, pcm: bytes) -> str:
-    # No forced vocabulary. An unrelated phrase must not be mapped to the challenge words.
-    decoder = verifier.recognizer_factory(verifier.model, SAMPLE_RATE)
+class HouseholdCaptureError(RuntimeError):
+    """A private prompt or sample was interrupted."""
+
+
+async def run_household_turn(
+    submit: Callable[[dict], Awaitable[dict]],
+    capture_reply: Callable[[str, bool], Awaitable[tuple[str, dict | None]]],
+    text: str,
+    evidence: dict | None,
+) -> str:
+    result = await submit({"text": text, "evidence": evidence, "enrollmentVersion": 2})
+    for _ in range(MAX_HOUSEHOLD_CAPTURES):
+        capture = result.get("capture")
+        if capture is None:
+            break
+        said, sample = await capture_reply(str(result["answer"]), capture.get("kind") == "enrollment_code")
+        result = await submit({"id": capture["id"], "said": said, "evidence": sample})
+    if result.get("capture"):
+        return "That verification had too many attempts. Please start the request again."
+    return str(result.get("answer") or "I could not complete the household request.")
+
+
+def local_phrase(verifier, pcm: bytes, *, digits: bool = False) -> str:
+    # Restrict numeric prompts to the full digit alphabet, including unknown speech and cancellation.
+    # The issued code is never passed to the decoder. Other phrases use the normal vocabulary.
+    grammar = (json.dumps(ENROLLMENT_DIGITS),) if digits else ()
+    decoder = verifier.recognizer_factory(verifier.model, SAMPLE_RATE, *grammar)
     decoder.SetWords(True)
     results = []
     for offset in range(0, len(pcm), 8000):

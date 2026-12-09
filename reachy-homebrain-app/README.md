@@ -117,8 +117,9 @@ and [Cheta](https://github.com/Ransom070400/cheta).
    **Administrator linked to my account** and whether to remember conversation preferences.
 2. Say the wake phrase followed by “Let me introduce you to [name].” Have the
    person being introduced stand alone in view and give consent by reading the
-   six digits after the chime. Reachy then asks them to tilt their head up and
-   down and repeat a different short phrase for each sample.
+   six digits after the chime. Once Reachy confirms the code, it asks the person
+   to look straight ahead, up, and down and say a short phrase in each position.
+   If Reachy asks for a retry, wait for the next chime and repeat that step.
 3. Ask “Who am I?” to check recognition. Stand in good light close enough for a
    clear view of your face and speak naturally.
 
