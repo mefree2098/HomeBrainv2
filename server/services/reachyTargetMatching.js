@@ -20,8 +20,12 @@ function spoken(value) {
 }
 
 function commandPhrase(value) {
-  return normal(value).replace(commandIntro, '').replace(/[.?!]+$/, '')
-    .replace(/(?:[, ]+(?:please|now))+$/, '');
+  const phrase = normal(value).replace(commandIntro, '');
+  let end = phrase.length;
+  while (end > 0 && '.?!'.includes(phrase[end - 1])) end--;
+  const words = phrase.slice(0, end).split(' ');
+  while (['please', 'now'].includes(words.at(-1)?.replace(/,$/, ''))) words.pop();
+  return words.join(' ').replace(/,$/, '');
 }
 
 function spokenLightControl(phrase) {
