@@ -102,6 +102,46 @@ HomeBrain sends saved robot settings on every authentication and later changes t
 speaker and microphone volume locally, honors the telemetry interval, stores the configured
 default emotion/vision mode, and enables or disables idle wobbling.
 
+## Household profiles
+
+In **HomeBrain → Reachy Mini → Household profiles**, enable face and voice recognition
+after the camera, microphone, and wake word are enabled. Recognition starts off.
+The companion downloads checksum-pinned YuNet, SFace, Silero VAD, and ECAPA models
+once and runs them on the robot's existing ONNX Runtime. The stock SDK supplies
+the camera frames and microphone audio. For more on the media interface and the
+model choices, see the [Reachy Mini SDK](https://huggingface.co/docs/reachy_mini/v1.15.0/SDK/media-architecture)
+and [Cheta](https://github.com/Ransom070400/cheta).
+
+1. Create an enrollment code in Household profiles. Choose **Household member** or
+   **Administrator linked to my account** and whether to remember conversation preferences.
+2. Say the wake phrase followed by “Let me introduce you to [name].” Have the
+   person being introduced stand alone in view and give consent by reading the
+   six digits after the chime. Reachy then asks them to tilt their head up and
+   down and repeat a different short phrase for each sample.
+3. Ask “Who am I?” to check recognition. Stand in good light close enough for a
+   clear view of your face and speak naturally.
+
+Reachy requires both a face and voice match on each personalized turn. HomeBrain
+stores encrypted biometric templates and up to 40 short notes per person when
+memory is enabled. Notes can come from statements such as “I like birdwatching,”
+“Please remember that I prefer short answers,” and “Tell me about the planets.”
+Raw enrollment and verification samples stay in memory on the robot. The
+companion decodes verification phrases locally using its existing Vosk model.
+The normal conversation and speech providers remain configured separately.
+
+Say “Clear my conversation history” to erase your saved notes after a fresh face
+and voice check and a randomly generated spoken phrase. Your enrollment stays
+available. A HomeBrain admin can remove the entire profile from Household
+profiles. Prior HomeBrain backups can still contain older encrypted records.
+
+A recognized Reachy administrator can say “Lock the front door” or “Unlock the
+front door” using a name that matches a single HomeBrain lock. Reachy asks for a
+fresh phrase and then presents the exact request in Household profiles for the
+linked administrator to approve while signed in. Requests expire after one
+minute and cannot be reused. Face and voice models running on the stock camera
+and microphones have replay and impersonation limitations. See the
+[NIST discussion of biometric authentication and presentation attacks](https://pages.nist.gov/800-63-4/sp800-63b.html#biometrics).
+
 ## Wire protocol
 
 The app connects to `/ws/voice-device?deviceId=<id>` and authenticates with its device token.

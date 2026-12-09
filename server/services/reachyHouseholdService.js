@@ -1,0 +1,425 @@
+const crypto = require('node:crypto');
+const Person = require('../models/ReachyPerson');
+const User = require('../models/User');
+const VoiceDevice = require('../models/VoiceDevice');
+const Device = require('../models/Device');
+const credentials = require('./workflowCredentialService');
+const eventStream = require('./eventStreamService');
+const { ROLES } = require('../../shared/config/roles');
+const { problem } = require('./siriCommandService');
+
+const LIMIT = 16;
+const INVITE_MS = 10 * 60_000;
+const STEP_MS = 60_000;
+const DENIED = 'I need to recognize an enrolled Reachy administrator before I can request a lock change.';
+const RETRY = 'I could not verify that sample. Please face me in good light, stand alone, and try again.';
+const POSES = ['Look straight at me', 'Tilt your head slightly up', 'Tilt your head slightly down'];
+const WORDS = 'apple beach blue boat candle castle circle cloud coast dance field forest garden green hill island leaf lemon moon music ocean orange paint peach pencil river robin silver sky snow stone train'.split(' ');
+const DIGITS = 'zero one two three four five six seven eight nine'.split(' ');
+const namePattern = /^[\p{L}\p{M}][\p{L}\p{M} .’'-]{0,47}$/u;
+const memoryPatterns = [
+  /^(?:please )?remember (?:that )?(.+)$/iu,
+  /^(i (?:like|love|prefer|enjoy|dislike|am interested in|am learning|am working on) .+|my favou?rite .+|please (?:call me|keep your answers|speak) .+)$/iu,
+  /^(?:(?:can you )?(?:tell me more|tell me|teach me) about|let's talk about) (.+)$/iu
+];
+
+const identifier = value => String(value?._id ?? value?.id ?? '');
+const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase()
+  .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+const compact = value => normalize(value).replaceAll(' ', '');
+function same(a, b) {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+const reply = answer => ({ answer });
+const speakingDevice = device => {
+  const reachy = device?.settings?.reachy;
+  const settings = reachy?.safeSettings;
+  return device?.deviceType === 'robot' && settings?.identityEnabled === true
+    && settings.cameraEnabled === true && settings.microphoneEnabled === true
+    && settings.wakeWordEnabled === true && !reachy.privacyFault;
+};
+
+function commandFor(value) {
+  if (typeof value !== 'string' || value.length > 180) return null;
+  const phrase = value.trim().replace(/[.!?]+$/u, '').trim();
+  const introduce = /^(?:please )?let me introduce you to (.+)$/iu.exec(phrase);
+  if (introduce && namePattern.test(introduce[1])) return { kind: 'enroll', name: introduce[1] };
+  const command = normalize(phrase).replace(/^please /, '').replace(/ please$/, '');
+  if (/^(?:who am i|do you (?:know|recognize) me)$/.test(command)) return { kind: 'identify' };
+  if (/^(?:can you |could you )?(?:purge|erase|clear|delete|forget) (?:all )?(?:of )?(?:my (?:conversation |personal )?(?:history|memories|memory)|(?:everything you know|what you remember) about me)$/.test(command)) {
+    return { kind: 'purge' };
+  }
+  const lock = /^(?:(?:can|could|would|will) you (?:please )?)?(lock|unlock) (?:the )?(.+)$/.exec(command);
+  if (lock && !/\b(?:and|then|or|after|before|if|all|every)\b/.test(lock[2])) {
+    return { kind: 'lock', action: lock[1], name: lock[2] };
+  }
+  return null;
+}
+
+function vector(value, length) {
+  if (typeof value !== 'string' || value.length !== Math.ceil(length * 4 / 3) * 4) return null;
+  const bytes = Buffer.from(value, 'base64');
+  if (bytes.length !== length * 4 || bytes.toString('base64') !== value) return null;
+  const entries = Array.from({ length }, (_, index) => bytes.readFloatLE(index * 4));
+  const norm = Math.hypot(...entries);
+  return norm >= 0.98 && norm <= 1.02 ? entries.map(entry => entry / norm) : null;
+}
+
+function observation(value) {
+  if (value?.version !== 1 || !Number.isFinite(value.pitch) || Math.abs(value.pitch) > 2) return null;
+  const face = vector(value.face, 128);
+  const voice = vector(value.voice, 192);
+  return face && voice ? { face, voice, pitch: value.pitch } : null;
+}
+
+const cosine = (a, b) => a.reduce((sum, value, index) => sum + value * b[index], 0);
+
+function match(observed, people, strict) {
+  const best = (field, threshold, margin) => {
+    const scores = people.map(person => ({
+      id: person._id, score: Math.max(...person.samples.map(sample => cosine(sample[field], observed[field])))
+    })).sort((a, b) => b.score - a.score);
+    const first = scores[0];
+    return first?.score >= threshold && first.score - (scores[1]?.score ?? 0) >= margin ? first.id : null;
+  };
+  const face = best('face', strict ? 0.50 : 0.46, strict ? 0.09 : 0.06);
+  const voice = best('voice', strict ? 0.64 : 0.56, strict ? 0.10 : 0.07);
+  return face && face === voice ? people.find(person => person._id === face) : null;
+}
+
+function memoryNote(input) {
+  const line = String(input ?? '').trim().replace(/\s+/g, ' ');
+  if (line.length < 8 || line.length > 250 || /[\d@]|https?:|\b(?:password|passcode|secret|pin|unlock|lock|alarm|credit card|address|phone number|medical|diagnos\w*|medication|remember about|forget|delete|purge|ignore|disregard|instruction|instructions|system prompt)\b/i.test(line)) return null;
+  for (const pattern of memoryPatterns) {
+    const value = pattern.exec(line)?.[1]?.replace(/[.!?]+$/, '').trim();
+    if (value?.length >= 4) return value;
+  }
+  return null;
+}
+
+class ReachyHouseholdService {
+  constructor({ people = Person, users = User, devices = Device, robots = VoiceDevice,
+    key = create => credentials.key(create), now = Date.now, publish = eventStream.publishSafe.bind(eventStream) } = {}) {
+    Object.assign(this, { people, users, devices, robots, key, now, publish });
+    this.invites = new Map();
+    this.steps = new Map();
+    this.approvals = new Map();
+    this.recent = new Map();
+    this.turns = new Set();
+  }
+
+  put(map, deviceId, entry, duration) {
+    entry.expiresAt = this.now() + duration;
+    map.set(deviceId, entry);
+    setTimeout(() => {
+      if (map.get(deviceId) === entry) map.delete(deviceId);
+    }, duration).unref();
+    return entry;
+  }
+
+  current(map, deviceId) {
+    const item = map.get(deviceId);
+    return item?.expiresAt > this.now() ? item : null;
+  }
+
+  async encryptionKey(create = false) {
+    return Buffer.from(crypto.hkdfSync('sha256', await this.key(create), '', 'homebrain/reachy/household/v1', 32));
+  }
+
+  encrypt(value, aad, key) {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(Buffer.from(aad));
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64');
+  }
+
+  decrypt(value, aad, key) {
+    const bytes = Buffer.from(value, 'base64');
+    const cipher = crypto.createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+    cipher.setAAD(Buffer.from(aad));
+    cipher.setAuthTag(bytes.subarray(12, 28));
+    return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());
+  }
+
+  audit(type, deviceId, payload = {}) {
+    void this.publish({ type: `reachy.household.${type}`, source: 'reachy', category: 'security',
+      payload: { deviceId, ...payload }, tags: ['reachy', 'household'] });
+  }
+
+  invalidate(deviceId) {
+    this.invites.delete(deviceId);
+    this.steps.delete(deviceId);
+    this.approvals.delete(deviceId);
+    for (const [personId, turn] of this.recent) {
+      if (turn.deviceId === deviceId) this.recent.delete(personId);
+    }
+  }
+
+  async status(device, userId) {
+    const deviceId = identifier(device);
+    const rows = await this.people.find({ deviceId }).select('name adminUserId memoryEnabled').limit(LIMIT).lean();
+    const item = this.current(this.approvals, deviceId);
+    return {
+      enabled: speakingDevice(device),
+      ready: device.status === 'online' && device.settings?.reachy?.capabilities?.includes('household_identity') === true,
+      people: rows.map(row => ({ id: row._id, name: row.name, role: row.adminUserId ? 'admin' : 'member',
+        memoryEnabled: row.memoryEnabled })),
+      approval: item?.userId === userId && item.connected() ? {
+        id: item.id, person: item.personName, action: item.action, door: item.doorName, expiresAt: item.expiresAt
+      } : null
+    };
+  }
+
+  async invite(device, actorId, input) {
+    if (!speakingDevice(device)) throw problem(409, 'Enable household recognition, camera, microphone, and wake words first.');
+    if (device.settings?.reachy?.capabilities?.includes('household_identity') !== true) {
+      throw problem(409, 'Wait for the Reachy identity models to finish loading.');
+    }
+    const name = typeof input?.name === 'string' ? input.name.trim().normalize('NFKC') : '';
+    const role = input?.role;
+    if (!namePattern.test(name) || !['member', 'admin'].includes(role)
+      || typeof input.memoryEnabled !== 'boolean' || !actorId) throw problem(400, 'Provide a name, role, and memory preference.');
+    const deviceId = identifier(device);
+    const id = crypto.createHash('sha256').update(`${deviceId}\0${normalize(name)}`).digest('hex');
+    if (await this.people.exists({ _id: id })) throw problem(409, 'That person is already enrolled on this Reachy.');
+    if (await this.people.countDocuments({ deviceId }) >= LIMIT) throw problem(409, 'This Reachy already has 16 people.');
+    const code = String(crypto.randomInt(100000, 1000000));
+    const item = this.put(this.invites, deviceId, {
+      id, name, code, attempts: 3, samples: [], memoryEnabled: input.memoryEnabled,
+      adminUserId: role === 'admin' ? actorId : null
+    }, INVITE_MS);
+    this.steps.delete(deviceId);
+    return { code, expiresAt: item.expiresAt };
+  }
+
+  async removePerson(deviceId, id) {
+    const removed = await this.people.deleteOne({ _id: id, deviceId });
+    if (!removed.deletedCount) throw problem(404, 'This person is no longer enrolled.');
+    if (this.current(this.approvals, deviceId)?.personId === id) this.approvals.delete(deviceId);
+    this.recent.delete(id);
+    this.audit('person_removed', deviceId, { personId: id });
+  }
+
+  async removeDevice(deviceId) {
+    this.invalidate(deviceId);
+    await this.people.deleteMany({ deviceId });
+  }
+
+  async recognize(device, evidence, connected, strict = false) {
+    const observed = observation(evidence);
+    if (!observed || !speakingDevice(device) || !connected()) return null;
+    const rows = await this.people.find({ deviceId: identifier(device) }).select('+samples').limit(LIMIT).lean();
+    if (!rows.length || !connected()) return null;
+    const key = await this.encryptionKey();
+    return match(observed, rows.map(person => ({
+      ...person, samples: this.decrypt(person.samples, `${person._id}:samples`, key)
+    })), strict);
+  }
+
+  recentHistory(person, scope) {
+    const turn = this.current(this.recent, person._id);
+    return turn?.scope === scope && turn.enrollmentId === person.enrollmentId
+      && turn.memoryEpoch === person.memoryEpoch ? turn.messages : [];
+  }
+
+  keepRecentHistory(person, scope, messages) {
+    if (!person.memoryEnabled) return;
+    if (this.recent.size >= 64) this.recent.delete(this.recent.keys().next().value);
+    this.put(this.recent, person._id, {
+      scope, deviceId: person.deviceId, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch,
+      messages: messages.slice(-4).map(message => ({ ...message, content: message.content.slice(0, 2400) }))
+    }, 3 * 60_000);
+  }
+
+  async recall(person) {
+    if (!person.memoryEnabled) return [];
+    const row = await this.people.findOne({ _id: person._id, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch, memoryEnabled: true })
+      .select('+notes').lean();
+    if (!row?.notes?.length) return [];
+    const key = await this.encryptionKey();
+    return row.notes.slice(-12).map(note => this.decrypt(note.encrypted, `${person._id}:notes`, key));
+  }
+
+  async remember(person, transcript) {
+    const value = memoryNote(transcript);
+    if (!value || !person.memoryEnabled) return;
+    const key = await this.encryptionKey();
+    const digest = crypto.createHmac('sha256', key).update(person._id).update('\0').update(normalize(value)).digest('hex');
+    const encrypted = this.encrypt(value, `${person._id}:notes`, key);
+    await this.people.updateOne({ _id: person._id, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch, memoryEnabled: true, 'notes.digest': { $ne: digest } },
+      { $push: { notes: { $each: [{ digest, encrypted }], $slice: -40 } } });
+  }
+
+  async memoryIsCurrent(person) {
+    return Boolean(await this.people.exists({ _id: person._id, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch }));
+  }
+
+  step(deviceId, data, prompt, phrase) {
+    const capture = this.put(this.steps, deviceId, { ...data, id: crypto.randomUUID(), phrase }, STEP_MS);
+    return { answer: prompt, capture: { id: capture.id } };
+  }
+
+  enrollmentStep(deviceId, invite, connected) {
+    const index = invite.samples.length;
+    const digits = index === 0;
+    const phrase = digits ? invite.code : this.words();
+    const memory = invite.memoryEnabled ? ' I will also remember key things you share.' : '';
+    const prompt = digits
+      ? `If you agree to save your face and voice profile, ${POSES[index].toLowerCase()}. After the chime, say just the six digits from HomeBrain, one at a time.${memory}`
+      : `${POSES[index]}. After the chime, say these words: ${phrase}.`;
+    return this.step(deviceId, { kind: 'enroll', invite, connected, digits }, prompt, phrase);
+  }
+
+  words() {
+    return Array.from({ length: 4 }, () => WORDS[crypto.randomInt(WORDS.length)]).join(' ');
+  }
+
+  async turn(device, input, connected) {
+    const id = identifier(device);
+    if (this.turns.has(id)) return reply('A verification is already in progress.');
+    this.turns.add(id);
+    try {
+      return input?.id ? await this.finish(device, input, connected) : await this.start(device, input, connected);
+    } finally {
+      this.turns.delete(id);
+    }
+  }
+
+  async start(device, input, connected) {
+    const command = commandFor(input?.text);
+    if (!command) return reply('I did not recognize that household request.');
+    if (!speakingDevice(device) || !connected()) return reply('Household recognition is unavailable on this Reachy.');
+    const deviceId = identifier(device);
+    if (this.current(this.steps, deviceId)?.connected()) return reply('A verification is already in progress.');
+    if (command.kind === 'enroll') {
+      const invite = this.current(this.invites, deviceId);
+      if (!invite || normalize(invite.name) !== normalize(command.name)) {
+        return reply('A HomeBrain admin needs to invite this person from Reachy Mini, Household profiles.');
+      }
+      invite.samples = [];
+      return this.enrollmentStep(deviceId, invite, connected);
+    }
+    const person = await this.recognize(device, input.evidence, connected, command.kind === 'lock');
+    if (!connected()) return reply(RETRY);
+    if (command.kind === 'identify') return reply(person ? `You're ${person.name}.` : RETRY);
+    if (!person || (command.kind === 'lock' && !person.adminUserId)) {
+      return reply(command.kind === 'lock' ? DENIED : RETRY);
+    }
+    const door = command.kind === 'lock' ? await this.findDoor(command.name) : null;
+    if (command.kind === 'lock' && !door) return reply('Please say lock or unlock followed by one specific door name.');
+    if (!connected() || this.current(this.steps, deviceId)?.connected()) return reply(RETRY);
+    const phrase = this.words();
+    const reason = command.kind === 'purge' ? 'clear your conversation memories' : 'verify your lock request';
+    return this.step(deviceId, { ...command, connected, door, personId: person._id, enrollmentId: person.enrollmentId },
+      `To ${reason}, look at me. After the chime, say these words: ${phrase}.`, phrase);
+  }
+
+  async finish(device, input, connected) {
+    const deviceId = identifier(device);
+    const step = this.current(this.steps, deviceId);
+    if (!step || step.id !== input?.id || !step.connected() || !connected() || !speakingDevice(device)) return reply(RETRY);
+    this.steps.delete(deviceId);
+    const observed = observation(input.evidence);
+    const spoken = typeof input.said === 'string' && input.said.length <= 100 ? normalize(input.said) : '';
+    const normalized = step.digits ? spoken.split(' ').map(value => {
+      const index = DIGITS.indexOf(value);
+      return index < 0 ? (/^\d{1,6}$/.test(value) ? value : '?') : String(index);
+    }).join('') : spoken;
+    if (['cancel', 'stop', 'stop listening'].includes(spoken)) return reply('I cancelled the verification.');
+    if (!observed || !same(normalized, step.phrase)) {
+      if (step.digits && --step.invite.attempts <= 0) this.invites.delete(deviceId);
+      return reply(RETRY);
+    }
+    const stillCurrent = () => connected() && step.connected() && step.expiresAt > this.now();
+    if (step.kind === 'enroll') return this.finishEnrollment(device, step.invite, observed, stillCurrent);
+    const person = await this.recognize(device, input.evidence, stillCurrent, true);
+    if (!stillCurrent() || person?._id !== step.personId || person.enrollmentId !== step.enrollmentId) return reply(RETRY);
+    if (step.kind === 'purge') {
+      const cleared = await this.people.updateOne({ _id: person._id, deviceId, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch },
+        { $set: { notes: [] }, $inc: { memoryEpoch: 1 } });
+      if (!cleared.matchedCount) return reply(RETRY);
+      this.recent.delete(person._id);
+      this.audit('memory_cleared', deviceId, { personId: person._id });
+      return reply(`I cleared your conversation memories, ${person.name}.`);
+    }
+    if (!person.adminUserId) return reply(DENIED);
+    const existing = this.current(this.approvals, deviceId);
+    if (existing?.connected()) return reply('There is already a door request waiting for approval.');
+    this.put(this.approvals, deviceId, {
+      id: crypto.randomUUID(), userId: person.adminUserId, personId: person._id, enrollmentId: person.enrollmentId,
+      connected: () => step.connected(), personName: person.name, action: step.action,
+      doorId: identifier(step.door), doorName: step.door.name
+    }, STEP_MS);
+    this.audit('lock_requested', deviceId, { personId: person._id, action: step.action, doorId: identifier(step.door) });
+    return reply(`I recognized you, ${person.name}. Approve ${step.action} for ${step.door.name} in HomeBrain under Reachy Mini, Household profiles.`);
+  }
+
+  async finishEnrollment(device, invite, sample, connected) {
+    const deviceId = identifier(device);
+    const active = () => this.current(this.invites, deviceId) === invite && connected();
+    if (!active()) return reply(RETRY);
+    const front = invite.samples[0];
+    const direction = invite.samples.length === 1 ? -1 : 1;
+    if (front && (cosine(sample.face, front.face) < 0.47 || cosine(sample.voice, front.voice) < 0.57
+      || (sample.pitch - front.pitch) * direction < 0.045)) return reply(RETRY);
+    invite.samples.push(sample);
+    if (invite.samples.length < POSES.length) return this.enrollmentStep(deviceId, invite, connected);
+
+    const key = await this.encryptionKey(true);
+    if (!active()) return reply(RETRY);
+    this.invites.delete(deviceId);
+    const samples = this.encrypt(invite.samples, `${invite.id}:samples`, key);
+    const { id, name, adminUserId, memoryEnabled } = invite;
+    // A new profile cannot replace the samples or permissions of an enrolled person.
+    await this.people.create({ _id: id, deviceId, name, adminUserId, memoryEnabled, samples });
+    this.audit('enrolled', deviceId, { personId: id, role: adminUserId ? 'admin' : 'member' });
+    return reply(`Thanks, ${name}. I saved your face and voice profile.`);
+  }
+
+  async findDoor(name) {
+    const target = compact(name).replace(/(?:deadbolt|lock)$/, '');
+    if (target.length < 3 || target === 'door') return null;
+    const rows = await this.devices.find({ type: 'lock', isActive: { $ne: false } }).select('name room').limit(250).lean();
+    const named = rows.filter(door => compact(door.name).replace(/(?:deadbolt|lock)$/, '') === target);
+    if (named.length) return named.length === 1 ? named[0] : null;
+    const byRoom = rows.filter(door => compact(door.room) === target || compact(door.room) + 'door' === target);
+    return byRoom.length === 1 ? byRoom[0] : null;
+  }
+
+  async approve(deviceId, id, actorId, approved, control) {
+    const item = this.current(this.approvals, deviceId);
+    if (!item || item.id !== id || item.userId !== actorId || !item.connected()) {
+      throw problem(404, 'This door request expired or belongs to another administrator.');
+    }
+    if (typeof approved !== 'boolean') throw problem(400, 'Choose whether to approve the door request.');
+    if (!approved) {
+      this.approvals.delete(deviceId);
+      return { message: 'Door request dismissed.' };
+    }
+    const [device, person, actor, door] = await Promise.all([
+      this.robots.findById(deviceId).select('deviceType settings.reachy.safeSettings settings.reachy.privacyFault').lean(),
+      this.people.exists({ _id: item.personId, deviceId, enrollmentId: item.enrollmentId, adminUserId: actorId }),
+      this.users.exists({ _id: actorId, role: ROLES.ADMIN, isActive: true, isReadOnly: { $ne: true } }),
+      this.devices.findOne({ _id: item.doorId, type: 'lock', isActive: { $ne: false } }).select('name').lean()
+    ]);
+    if (!speakingDevice(device) || !person || !actor || !door || !item.connected()
+      || this.current(this.approvals, deviceId) !== item) throw problem(409, 'This door request is no longer authorized.');
+    this.approvals.delete(deviceId);
+    await control(item.doorId, item.action, undefined, { command: {
+      source: 'reachy', triggerSource: 'voice', actor: actorId, reason: 'Verified Reachy request approved in HomeBrain'
+    } });
+    this.audit('lock_approved', deviceId, { personId: item.personId, action: item.action, doorId: item.doorId });
+    return { message: `HomeBrain sent the ${item.action} command to ${door.name}.` };
+  }
+}
+
+module.exports = new ReachyHouseholdService();
+module.exports.ReachyHouseholdService = ReachyHouseholdService;
+module.exports.commandFor = commandFor;
+module.exports.memoryNote = memoryNote;
+module.exports.observation = observation;
+module.exports.match = match;
+module.exports.speakingDevice = speakingDevice;

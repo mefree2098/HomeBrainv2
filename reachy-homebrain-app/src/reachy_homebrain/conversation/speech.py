@@ -12,10 +12,12 @@ from pathlib import Path
 import aiohttp
 import numpy as np
 from reachy_mini_conversation_app.huggingface_realtime import HuggingFaceRealtimeHandler
-from reachy_mini_conversation_app.tools.homebrain import HomeBrain, ask_local
+from reachy_mini_conversation_app.tools.homebrain import HomeBrain
 
 from reachy_homebrain.config import HomeBrainConfig, SecureConfigStore
 
+from .household import HOUSEHOLD_REQUEST, ORDINARY_CONTROL
+from .requests import ask_local
 from .wake import spoken_stop_command
 
 LOGGER = logging.getLogger(__name__)
@@ -223,6 +225,10 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.is_follow_up = False
         self.receiving_command = False
         self.stop_requested = False
+        self.household_active = False
+        self.household_enabled = lambda: False
+        self.household_turn = None
+        self.identity_evidence = None
         self.research_ack: asyncio.Task[None] | None = None
         self.deps.homebrain_command_allowed = lambda: self.command_ready and not self.direct_request
         self.deps.homebrain_on_research = self._start_research_ack
@@ -242,6 +248,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.reply_task = None
         self.reply_started_at = None
         self.research_ack = None
+        self.household_active = False
         self.command_ready = False
         self.homebrain_resolved = False
         self.direct_request = False
@@ -254,6 +261,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
 
     def end_turn(self) -> None:
         self.reply_wake_word = None
+        self.household_active = False
         self.deps.homebrain_wake_word = None
         self.command_ready = False
         self.direct_request = False
@@ -323,9 +331,17 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
                 self.stop_requested = True
                 return
             self.command_ready = True
+            if HOUSEHOLD_REQUEST.match(normalized) and self.household_turn is not None:
+                self.direct_request = True
+                self.household_active = True
+                self.reply_task = asyncio.create_task(
+                    self._household_reply(text, self.reply_wake_word), name="reachy-household-turn"
+                )
+                return
             light = spoken_light_command(text)
             if (
                 light is not None
+                or (self.household_enabled() and not ORDINARY_CONTROL.match(normalized))
                 or RESEARCH_REQUEST.search(normalized)
                 or WEATHER_QUESTION.search(normalized)
                 or CAMERA_QUESTION.search(normalized)
@@ -375,6 +391,14 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
             and self.command_ready
         )
 
+    async def _household_reply(self, text: str, wake_word: str) -> None:
+        try:
+            answer = await self.household_turn(text, wake_word)
+            if self.reply_wake_word == wake_word and self.command_ready:
+                await self._receive_reply(answer, wake_word)
+        finally:
+            self.household_active = False
+
     async def _control_at_homebrain(self, command: dict[str, str], wake_word: str) -> None:
         result = await HomeBrain.request(self.deps, **command)
         answer = (
@@ -394,6 +418,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
                     result = await ask_local(
                         session, url, config.auth_headers(), question, wake_word,
                         on_research=self._start_research_ack,
+                        evidence=await self.identity_evidence() if self.identity_evidence else None,
                     )
                 if result.get("modelConfigured") and isinstance(result.get("answer"), str):
                     answer = result["answer"]

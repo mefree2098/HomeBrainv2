@@ -1,0 +1,122 @@
+"""Private capture and the household conversation requests."""
+
+import asyncio
+import json
+import re
+import time
+from collections.abc import Callable
+
+import aiohttp
+import numpy as np
+
+from reachy_homebrain.audio import PcmRingBuffer
+
+from .biometrics import BiometricModels, Face
+
+SAMPLE_RATE = 16_000
+CAPTURE_SECONDS = 6.0
+CAPTURE_BYTES = round(SAMPLE_RATE * CAPTURE_SECONDS) * 2
+HOUSEHOLD_REQUEST = re.compile(
+    r"^(?:(?:can|could|would|will) you )?(?:please )?(?:"
+    r"let me introduce you to\b|who am i\b|do you (?:know|recognize) me\b"
+    r"|(?:purge|erase|clear|delete|forget) (?:all )?(?:of )?"
+    r"(?:my\b|(?:everything you know|what you remember) about me\b)"
+    r"|(?:lock|unlock)\b)", re.I,
+)
+ORDINARY_CONTROL = re.compile(
+    r"^(?:(?:can|could|would|will) you )?(?:please )?"
+    r"(?:turn|switch|toggle|set|dim|brighten|activate|run|start|enable|disable)\b", re.I,
+)
+
+
+class IdentityCapture:
+    def __init__(
+        self, models: BiometricModels, get_frame: Callable, allowed: Callable[[], bool]
+    ) -> None:
+        self.models = models
+        self.get_frame = get_frame
+        self.allowed = allowed
+        self.pcm = PcmRingBuffer(CAPTURE_BYTES)
+        self.faces: list[Face] = []
+        self.multiple = False
+        self.pending: asyncio.Task | None = None
+        self.last_frame_at = 0.0
+
+    def feed(self, pcm: bytes) -> None:
+        if not self.allowed() or self.multiple or not pcm:
+            return
+        self.pcm.append_until_full(pcm)
+        if self.pending is not None and self.pending.done():
+            self.collect()
+        now = time.monotonic()
+        if self.pending is None and len(self.faces) < 8 and now - self.last_frame_at >= 0.22:
+            frames = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+            if float(np.mean(frames * frames)) < 95**2:
+                return
+            self.last_frame_at = now
+            self.pending = asyncio.create_task(
+                asyncio.to_thread(self.observe), name="reachy-household-camera"
+            )
+
+    def observe(self) -> tuple[Face | None, bool]:
+        if not self.allowed():
+            return None, False
+        frame = self.get_frame()
+        return self.models.face(frame) if frame is not None and self.allowed() else (None, False)
+
+    def collect(self) -> None:
+        task, self.pending = self.pending, None
+        if task is None or task.cancelled():
+            return
+        try:
+            face, multiple = task.result()
+        except Exception:
+            return
+        self.multiple |= multiple
+        if face is not None and self.allowed():
+            self.faces.append(face)
+
+    async def finish(self) -> dict | None:
+        try:
+            if self.pending is not None:
+                await asyncio.wait({self.pending}, timeout=0.7)
+                if self.pending is not None and self.pending.done():
+                    self.collect()
+            if not self.allowed() or self.multiple:
+                return None
+            value = await asyncio.to_thread(self.models.evidence, self.pcm.snapshot(), self.faces.copy())
+            return value if self.allowed() else None
+        finally:
+            self.clear()
+
+    def clear(self) -> None:
+        if self.pending is not None:
+            self.pending.cancel()
+            self.pending = None
+        self.pcm.clear()
+        self.faces.clear()
+
+
+async def household_request(session: aiohttp.ClientSession, config, payload: dict) -> dict:
+    url = f"{config.http_base_url}/api/reachy-mini/{config.device_id}/household/turn"
+    async with session.post(
+        url, headers=config.auth_headers(), json=payload, allow_redirects=False
+    ) as response:
+        body = await response.json()
+        if response.status >= 400 or not isinstance(body, dict) or body.get("success") is not True:
+            raise ValueError("Household request was unavailable")
+        return body
+
+
+def local_phrase(verifier, pcm: bytes) -> str:
+    # No forced vocabulary. An unrelated phrase must not be mapped to the challenge words.
+    decoder = verifier.recognizer_factory(verifier.model, SAMPLE_RATE)
+    decoder.SetWords(True)
+    results = []
+    for offset in range(0, len(pcm), 8000):
+        if decoder.AcceptWaveform(pcm[offset : offset + 8000]):
+            results.extend(json.loads(decoder.Result()).get("result", []))
+    results.extend(json.loads(decoder.FinalResult()).get("result", []))
+    if not results or min(item.get("conf", 0) for item in results) < 0.55:
+        return ""
+    return " ".join(item["word"] for item in results)

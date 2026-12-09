@@ -99,6 +99,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/useToast"
 import { cn } from "@/lib/utils"
+import { ReachyHouseholdCard } from "@/components/ReachyHouseholdCard"
 import { ReachyConversationSettingsCard } from "@/components/ReachyConversationSettingsCard"
 import { ReachyLiveLogs } from "@/components/ReachyLiveLogs"
 
@@ -1972,6 +1973,18 @@ export default function ReachyMini() {
                   </Button>
                 </CardContent>
               </Card>
+
+              <ReachyHouseholdCard
+                key={`household-${actualSelectedId}`}
+                deviceId={actualSelectedId}
+                enabled={selectedDevice.settings?.identityEnabled === true}
+                sensorsEnabled={appliedSettings.cameraEnabled && appliedSettings.microphoneEnabled && appliedSettings.wakeWordEnabled}
+                onEnabledChange={async identityEnabled => {
+                  const response = await updateReachyMiniSettings(actualSelectedId, { identityEnabled })
+                  if (!response.device) throw new Error("HomeBrain did not confirm the recognition setting.")
+                  setDevices(current => mergeDevice(current, response.device))
+                }}
+              />
 
               <ReachyConversationSettingsCard
                 key={actualSelectedId}

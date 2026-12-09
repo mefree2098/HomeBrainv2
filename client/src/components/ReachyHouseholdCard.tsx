@@ -1,0 +1,203 @@
+import { useEffect, useState } from "react"
+import { ShieldCheck, UsersRound } from "lucide-react"
+import {
+  getReachyHousehold,
+  inviteReachyPerson,
+  removeReachyPerson,
+  resolveReachyDoorRequest,
+  type ReachyHousehold
+} from "@/api/reachyMini"
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
+
+export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, onEnabledChange }: {
+  deviceId: string
+  enabled: boolean
+  sensorsEnabled: boolean
+  onEnabledChange: (enabled: boolean) => Promise<void>
+}) {
+  const [household, setHousehold] = useState<ReachyHousehold>()
+  const [name, setName] = useState("")
+  const [role, setRole] = useState<"member" | "admin">("member")
+  const [memory, setMemory] = useState(true)
+  const [invite, setInvite] = useState<{ name: string; code: string; expiresAt: number }>()
+  const [removing, setRemoving] = useState<ReachyHousehold["people"][number]>()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState("")
+  const [message, setMessage] = useState("")
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let pending = false
+    const load = async () => {
+      if (pending || document.visibilityState === "hidden") return
+      pending = true
+      try {
+        const result = await getReachyHousehold(deviceId, controller.signal)
+        if (controller.signal.aborted) return
+        setHousehold(result)
+        setInvite(current => current && current.expiresAt > Date.now()
+          && !result.people.some(person => person.name === current.name) ? current : undefined)
+      } catch {
+        if (!controller.signal.aborted) setHousehold(undefined)
+      } finally {
+        pending = false
+      }
+    }
+    void load()
+    const timer = window.setInterval(load, 4000)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [deviceId])
+
+  async function change(action: () => Promise<void>) {
+    if (saving) return
+    setSaving(true)
+    setError("")
+    setMessage("")
+    try {
+      await action()
+      setHousehold(await getReachyHousehold(deviceId))
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "HomeBrain could not save the change.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const approval = enabled ? household?.approval : null
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><UsersRound className="h-5 w-5" /> Household profiles</CardTitle>
+        <CardDescription>Reachy uses its camera and microphone to recognize enrolled people and remember their preferences.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <Label htmlFor="reachy-household-enabled">Face and voice recognition</Label>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {!sensorsEnabled ? "Enable and save the camera, microphone, and wake word first."
+                : !household ? "Checking recognition status…"
+                : household.ready ? "Recognition models are ready on Reachy."
+                : "Waiting for Reachy to load the recognition models."}
+            </p>
+          </div>
+          <Switch id="reachy-household-enabled" checked={enabled}
+            disabled={saving || (!sensorsEnabled && !enabled)}
+            onCheckedChange={checked => void change(async () => {
+              await onEnabledChange(checked)
+              if (!checked) setInvite(undefined)
+            })} />
+        </div>
+
+        {approval && (
+          <div className="space-y-3 rounded-lg border border-amber-500/40 p-4" role="status">
+            <div className="flex items-center gap-2 font-medium"><ShieldCheck className="h-4 w-4" /> Door request</div>
+            <p className="text-sm">{approval.person} asked Reachy to {approval.action} {approval.door}.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" disabled={saving} onClick={() => void change(async () => {
+                const result = await resolveReachyDoorRequest(deviceId, approval.id, true)
+                setMessage(result.message)
+              })}>Approve {approval.action}</Button>
+              <Button size="sm" variant="outline" disabled={saving} onClick={() => void change(async () => {
+                const result = await resolveReachyDoorRequest(deviceId, approval.id, false)
+                setMessage(result.message)
+              })}>Dismiss</Button>
+            </div>
+          </div>
+        )}
+
+        {household?.people.length ? (
+          <ul className="divide-y divide-border rounded-lg border">
+            {household.people.map(person => (
+              <li key={person.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                <div>
+                  <p className="text-sm font-medium">{person.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {person.role === "admin" ? "Reachy administrator" : "Household member"} · Memory {person.memoryEnabled ? "on" : "off"}
+                  </p>
+                </div>
+                <Button size="sm" variant="ghost" disabled={saving} onClick={() => setRemoving(person)}>
+                  Remove<span className="sr-only"> {person.name}</span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : enabled && household?.ready ? <p className="text-sm text-muted-foreground">No one is enrolled yet.</p> : null}
+
+        {enabled && household?.enabled && household.ready && (
+          <form className="space-y-3 border-t pt-4" onSubmit={event => {
+            event.preventDefault()
+            const invitedName = name.trim()
+            void change(async () => {
+              const result = await inviteReachyPerson(deviceId, { name: invitedName, role, memoryEnabled: memory })
+              setInvite({ ...result, name: invitedName })
+              setName("")
+            })
+          }}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="reachy-person-name">Name</Label>
+                <Input id="reachy-person-name" autoComplete="off" value={name} required maxLength={48}
+                  onChange={event => setName(event.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="reachy-person-role">Reachy permissions</Label>
+                <Select value={role} onValueChange={(value: "member" | "admin") => setRole(value)}>
+                  <SelectTrigger id="reachy-person-role"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="member">Household member</SelectItem>
+                    <SelectItem value="admin">Administrator linked to my account</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Switch id="reachy-person-memory" checked={memory} onCheckedChange={setMemory} />
+              <Label htmlFor="reachy-person-memory">Remember conversation preferences</Label>
+            </div>
+            <Button type="submit" disabled={saving || !name.trim()}>Create enrollment code</Button>
+          </form>
+        )}
+        {invite && (
+          <div className="space-y-1 rounded-lg border p-3 text-sm" role="status">
+            <p>Use your wake phrase, then say “Let me introduce you to {invite.name}.”</p>
+            <p>When Reachy asks, have {invite.name} say <strong className="font-mono tracking-widest">{invite.code}</strong> one digit at a time.</p>
+            <p className="text-muted-foreground">The code expires in ten minutes. A new code replaces the previous invitation.</p>
+          </div>
+        )}
+        {enabled && <p className="text-sm text-muted-foreground">Say “Who am I?” to check recognition or “Clear my conversation history” to verify and erase your memories. Door requests also need approval from the linked HomeBrain admin.</p>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {message && <p role="status" className="text-sm">{message}</p>}
+      </CardContent>
+
+      <AlertDialog open={Boolean(removing)} onOpenChange={open => { if (!open) setRemoving(undefined) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {removing?.name} from Reachy?</AlertDialogTitle>
+            <AlertDialogDescription>This deletes their face and voice profile and conversation memories from this Reachy.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => {
+              if (removing) void change(async () => {
+                await removeReachyPerson(deviceId, removing.id)
+                setRemoving(undefined)
+              })
+            }}>Remove profile</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Card>
+  )
+}

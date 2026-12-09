@@ -48,6 +48,7 @@ export interface ReachyMiniSettings {
   wakeWordEnabled?: boolean
   microphoneEnabled?: boolean
   cameraEnabled?: boolean
+  identityEnabled?: boolean
   presenceDetectionEnabled?: boolean
   snapshotEnabled?: boolean
   speechDirectionEnabled?: boolean
@@ -731,5 +732,43 @@ export function getReachyMiniBootstrap(response: ReachyMiniProvisionResponse): R
     bootstrapUrl: nested.bootstrapUrl || response.bootstrapUrl,
     packageUrl: nested.packageUrl || response.packageUrl,
     expiresAt: nested.expiresAt || nested.claimTokenExpires || response.claimTokenExpires || response.registrationExpires
+  }
+}
+
+export interface ReachyHousehold {
+  enabled: boolean
+  ready: boolean
+  people: { id: string; name: string; role: "member" | "admin"; memoryEnabled: boolean }[]
+  approval: { id: string; person: string; action: "lock" | "unlock"; door: string; expiresAt: number } | null
+}
+
+function householdPath(id: string) {
+  return `/reachy-mini/${encodeURIComponent(id)}/household`
+}
+
+export async function getReachyHousehold(id: string, signal?: AbortSignal): Promise<ReachyHousehold> {
+  const { data } = await api.get(householdPath(id), { signal })
+  return data as ReachyHousehold
+}
+
+export async function inviteReachyPerson(id: string, input: { name: string; role: "member" | "admin"; memoryEnabled: boolean }) {
+  try {
+    const { data } = await api.post(`${householdPath(id)}/invitations`, input)
+    return data as { code: string; expiresAt: number }
+  } catch (error) {
+    throw new Error(isAxiosError(error) ? error.response?.data?.message || error.message : "Enrollment invitation failed.")
+  }
+}
+
+export async function removeReachyPerson(id: string, personId: string) {
+  await api.delete(`${householdPath(id)}/people/${encodeURIComponent(personId)}`)
+}
+
+export async function resolveReachyDoorRequest(id: string, requestId: string, approved: boolean) {
+  try {
+    const { data } = await api.post(`${householdPath(id)}/approval/${encodeURIComponent(requestId)}`, { approved })
+    return data as { message: string }
+  } catch (error) {
+    throw new Error(isAxiosError(error) ? error.response?.data?.message || error.message : "Door approval failed.")
   }
 }

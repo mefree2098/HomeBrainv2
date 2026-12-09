@@ -11,6 +11,7 @@ const deviceUpdateEmitter = require('./deviceUpdateEmitter');
 const eventStreamService = require('./eventStreamService');
 const reachyMiniPackageService = require('./reachyMiniPackageService');
 const reachySnapshotService = require('./reachySnapshotService');
+const reachyHousehold = require('./reachyHouseholdService');
 const {
   issueDeviceToken,
   buildOnboardingSettings,
@@ -91,7 +92,8 @@ const CAPABILITIES = new Set([
   'speech_direction',
   'face_tracking',
   'wake_word',
-  'snapshot'
+  'snapshot',
+  'household_identity'
 ]);
 const ROBOT_EVENT_TYPES = new Set([
   'online',
@@ -142,6 +144,7 @@ const SAFE_SETTING_KEYS = new Set([
   'presenceDetectionEnabled',
   'snapshotEnabled',
   'allowHighRiskVoiceActions',
+  'identityEnabled',
   'speechDirectionEnabled',
   'faceTrackingDefault',
   'idleMotionEnabled',
@@ -555,6 +558,7 @@ function defaultSafeSettings() {
     presenceDetectionEnabled: false,
     snapshotEnabled: false,
     allowHighRiskVoiceActions: false,
+    identityEnabled: false,
     speechDirectionEnabled: false,
     faceTrackingDefault: false,
     // Physical movement is opt-in. Reachy must never begin autonomous wobble
@@ -586,6 +590,7 @@ function normalizeSafeSettings(input = {}, options = {}) {
       case 'speechDirectionEnabled':
       case 'faceTrackingDefault':
       case 'idleMotionEnabled':
+      case 'identityEnabled':
         output[key] = requireBoolean(value, key);
         break;
       case 'allowHighRiskVoiceActions':
@@ -1555,6 +1560,7 @@ class ReachyMiniService {
       await reachySnapshotService.removeDevice(deviceId);
     }
 
+    if (!reachyHousehold.speakingDevice(device)) reachyHousehold.invalidate(String(deviceId));
     const liveConnection = this.voiceWebSocket?.deviceConnections?.get?.(String(deviceId));
     if (liveConnection) liveConnection.device = device;
     if (!safeSettings.microphoneEnabled || !safeSettings.wakeWordEnabled) {
@@ -3937,6 +3943,7 @@ class ReachyMiniService {
       await Device.deleteMany({ 'properties.reachy.voiceDeviceId': String(deviceId) });
     }
     await VoiceDevice.deleteOne({ _id: deviceId, deviceType: REACHY_DEVICE_TYPE });
+    await reachyHousehold.removeDevice(String(deviceId));
     void eventStreamService.publishSafe({
       type: 'reachy.removed',
       source: REACHY_DEVICE_SOURCE,
