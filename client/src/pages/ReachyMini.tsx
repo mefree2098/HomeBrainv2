@@ -237,8 +237,7 @@ function settingsForDevice(device: ReachyMiniDevice | null): typeof DEFAULT_SETT
     speechDirectionEnabled: Boolean(settings.speechDirectionEnabled ?? DEFAULT_SETTINGS.speechDirectionEnabled),
     faceTrackingDefault: Boolean(settings.faceTrackingDefault ?? DEFAULT_SETTINGS.faceTrackingDefault),
     idleMotionEnabled: Boolean(settings.idleMotionEnabled ?? DEFAULT_SETTINGS.idleMotionEnabled),
-    // A microphone in a shared room is not a trusted confirmation factor.
-    // Security-sensitive actions stay blocked for Reachy-origin voice control.
+    // Direct security actions still use the existing deny-by-default voice policy.
     allowHighRiskVoiceActions: false,
     speakerVolume: normalizeVolume(settings.speakerVolume ?? audio.speakerVolume ?? device?.volume, DEFAULT_SETTINGS.speakerVolume),
     microphoneVolume: normalizeVolume(
@@ -1947,24 +1946,15 @@ export default function ReachyMini() {
                     </div>
                   ) : null}
 
-                  <div className="rounded-xl border border-border/60 bg-background/60 p-3">
-                    <div className="flex items-center justify-between gap-4">
-                      <span className="flex items-center gap-3">
-                        <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" />
-                        <span>
-                          <span className="block text-sm font-medium">High-risk voice actions</span>
-                          <span className="block text-xs text-muted-foreground">Locks, garage, alarm, and admin actions</span>
-                        </span>
-                      </span>
-                      <Switch
-                        checked={false}
-                        disabled
-                        aria-label="High-risk Reachy voice actions are blocked"
-                      />
+                  <div className="flex items-start gap-3 rounded-xl border border-border/60 bg-background/60 p-3">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                    <div>
+                      <p className="text-sm font-medium">Security-sensitive controls</p>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                        Set door request permissions in Household profiles. The linked HomeBrain administrator approves each request.
+                        Manage garage doors, alarms, and account settings through authenticated HomeBrain controls.
+                      </p>
                     </div>
-                    <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                      Always blocked from Reachy. Locks, garage doors, alarm changes, credentials, package management, and administration require authenticated controls and a trusted confirmation factor.
-                    </p>
                   </div>
 
                   <Button className="mt-2 w-full gap-2" onClick={handleSaveSettings} disabled={settingsSaving || robotControlsBlocked}>

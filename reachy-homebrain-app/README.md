@@ -134,8 +134,13 @@ and voice check and a randomly generated spoken phrase. Your enrollment stays
 available. A HomeBrain admin can remove the entire profile from Household
 profiles. Prior HomeBrain backups can still contain older encrypted records.
 
-A recognized Reachy administrator can say “Lock the front door” or “Unlock the
-front door” using a name that matches a single HomeBrain lock. Reachy asks for a
+The Household profiles list shows every identity enrolled on the selected Reachy.
+Use **Permissions** beside a person to assign their role, choose the HomeBrain
+administrator who approves their requests, and allow locking and unlocking
+independently. Saving permissions cancels that person’s pending door request.
+
+A recognized Reachy administrator with the relevant permission can ask to lock
+or unlock a named HomeBrain lock. Reachy asks for a
 fresh phrase and then presents the exact request in Household profiles for the
 linked administrator to approve while signed in. Requests expire after one
 minute and cannot be reused. Face and voice models running on the stock camera

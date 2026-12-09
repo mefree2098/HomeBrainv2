@@ -5,16 +5,33 @@ import {
   inviteReachyPerson,
   removeReachyPerson,
   resolveReachyDoorRequest,
-  type ReachyHousehold
+  updateReachyIdentityPermissions,
+  type ReachyDoorAction,
+  type ReachyHousehold,
+  type ReachyIdentity,
+  type ReachyIdentityPermissions
 } from "@/api/reachyMini"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+
+const doorOptions: { action: ReachyDoorAction; label: string }[] = [
+  { action: "lock", label: "Request locking a door" },
+  { action: "unlock", label: "Request unlocking a door" }
+]
+
+function permissionSummary(identity: ReachyIdentity) {
+  if (identity.doorActions.length === 2) return "Lock and unlock requests"
+  if (identity.doorActions.includes("lock")) return "Lock requests"
+  if (identity.doorActions.includes("unlock")) return "Unlock requests"
+  return "No door requests"
+}
 
 export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, onEnabledChange }: {
   deviceId: string
@@ -27,7 +44,11 @@ export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, onEnabl
   const [role, setRole] = useState<"member" | "admin">("member")
   const [memory, setMemory] = useState(true)
   const [invite, setInvite] = useState<{ name: string; code: string; expiresAt: number }>()
-  const [removing, setRemoving] = useState<ReachyHousehold["people"][number]>()
+  const [removing, setRemoving] = useState<ReachyIdentity>()
+  const [editing, setEditing] = useState<ReachyIdentity>()
+  const [permissions, setPermissions] = useState<ReachyIdentityPermissions>({
+    role: "member", approverId: null, doorActions: []
+  })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
   const [message, setMessage] = useState("")
@@ -74,6 +95,14 @@ export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, onEnabl
   }
 
   const approval = enabled ? household?.approval : null
+  const approvers = household?.approvers ?? []
+  const validApprover = approvers.some(account => account.id === permissions.approverId)
+
+  function editPermissions(person: ReachyIdentity) {
+    setPermissions({ role: person.role, approverId: person.approverId, doorActions: person.doorActions })
+    setError("")
+    setEditing(person)
+  }
 
   return (
     <Card>
@@ -124,12 +153,21 @@ export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, onEnabl
                 <div>
                   <p className="text-sm font-medium">{person.name}</p>
                   <p className="text-xs text-muted-foreground">
-                    {person.role === "admin" ? "Reachy administrator" : "Household member"} · Memory {person.memoryEnabled ? "on" : "off"}
+                    {person.role === "admin" ? "Reachy administrator" : "Household member"} · {permissionSummary(person)}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Memory {person.memoryEnabled ? "on" : "off"}
+                    {person.approverId && ` · Approver: ${approvers.find(account => account.id === person.approverId)?.label ?? "Unavailable"}`}
                   </p>
                 </div>
-                <Button size="sm" variant="ghost" disabled={saving} onClick={() => setRemoving(person)}>
-                  Remove<span className="sr-only"> {person.name}</span>
-                </Button>
+                <div className="flex flex-wrap gap-1">
+                  <Button size="sm" variant="outline" disabled={saving} onClick={() => editPermissions(person)}>
+                    Permissions<span className="sr-only"> for {person.name}</span>
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={saving} onClick={() => setRemoving(person)}>
+                    Remove<span className="sr-only"> {person.name}</span>
+                  </Button>
+                </div>
               </li>
             ))}
           </ul>
@@ -177,9 +215,79 @@ export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, onEnabl
           </div>
         )}
         {enabled && <p className="text-sm text-muted-foreground">Say “Who am I?” to check recognition or “Clear my conversation history” to verify and erase your memories. Door requests also need approval from the linked HomeBrain admin.</p>}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {error && !editing && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {message && <p role="status" className="text-sm">{message}</p>}
       </CardContent>
+
+      <Dialog open={Boolean(editing)} onOpenChange={open => {
+        if (!open) {
+          setEditing(undefined)
+          setError("")
+        }
+      }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Permissions for {editing?.name}</DialogTitle>
+            <DialogDescription>Reachy checks this person’s face and voice before sending an allowed door request for approval.</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={event => {
+            event.preventDefault()
+            if (!editing) return
+            const next = permissions.role === "admin" ? permissions : {
+              role: "member" as const, approverId: null, doorActions: []
+            }
+            void change(async () => {
+              await updateReachyIdentityPermissions(deviceId, editing.id, next)
+              setMessage(`Saved permissions for ${editing.name}.`)
+              setEditing(undefined)
+            })
+          }}>
+            <div className="space-y-1.5">
+              <Label htmlFor="reachy-identity-role">Role</Label>
+              <Select value={permissions.role} onValueChange={(role: ReachyIdentityPermissions["role"]) =>
+                setPermissions(current => ({ ...current, role }))}>
+                <SelectTrigger id="reachy-identity-role"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="member">Household member</SelectItem>
+                  <SelectItem value="admin">Reachy administrator</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {permissions.role === "admin" && (
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="reachy-identity-approver">HomeBrain administrator who approves requests</Label>
+                  <Select value={validApprover ? permissions.approverId ?? "" : ""}
+                    onValueChange={approverId => setPermissions(current => ({ ...current, approverId }))}>
+                    <SelectTrigger id="reachy-identity-approver"><SelectValue placeholder="Choose an administrator" /></SelectTrigger>
+                    <SelectContent>
+                      {approvers.map(account => <SelectItem key={account.id} value={account.id}>{account.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {doorOptions.map(({ action, label }) => (
+                  <div key={action} className="flex items-center justify-between gap-2">
+                    <Label htmlFor={`reachy-permission-${action}`}>{label}</Label>
+                    <Switch id={`reachy-permission-${action}`} checked={permissions.doorActions.includes(action)}
+                      onCheckedChange={checked => setPermissions(current => ({
+                        ...current,
+                        doorActions: checked ? [...current.doorActions, action] : current.doorActions.filter(value => value !== action)
+                      }))} />
+                  </div>
+                ))}
+              </div>
+            )}
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={saving} onClick={() => {
+                setEditing(undefined)
+                setError("")
+              }}>Cancel</Button>
+              <Button type="submit" disabled={saving || (permissions.role === "admin" && !validApprover)}>Save permissions</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog open={Boolean(removing)} onOpenChange={open => { if (!open) setRemoving(undefined) }}>
         <AlertDialogContent>

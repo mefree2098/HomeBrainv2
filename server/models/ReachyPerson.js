@@ -13,6 +13,8 @@ const person = new mongoose.Schema({
   name: { type: String, required: true },
   enrollmentId: { type: String, default: randomUUID, immutable: true },
   adminUserId: { type: String, default: null },
+  doorActions: { type: [{ type: String, enum: ['lock', 'unlock'] }], default: [] },
+  permissionEpoch: { type: Number, default: 0 },
   samples: { type: String, required: true, select: false },
   memoryEnabled: { type: Boolean, default: true },
   memoryEpoch: { type: Number, default: 0 },

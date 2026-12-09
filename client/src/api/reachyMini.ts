@@ -735,11 +735,26 @@ export function getReachyMiniBootstrap(response: ReachyMiniProvisionResponse): R
   }
 }
 
+export type ReachyDoorAction = "lock" | "unlock"
+
+export interface ReachyIdentityPermissions {
+  role: "member" | "admin"
+  approverId: string | null
+  doorActions: ReachyDoorAction[]
+}
+
+export interface ReachyIdentity extends ReachyIdentityPermissions {
+  id: string
+  name: string
+  memoryEnabled: boolean
+}
+
 export interface ReachyHousehold {
   enabled: boolean
   ready: boolean
-  people: { id: string; name: string; role: "member" | "admin"; memoryEnabled: boolean }[]
-  approval: { id: string; person: string; action: "lock" | "unlock"; door: string; expiresAt: number } | null
+  people: ReachyIdentity[]
+  approvers: { id: string; label: string }[]
+  approval: { id: string; person: string; action: ReachyDoorAction; door: string; expiresAt: number } | null
 }
 
 function householdPath(id: string) {
@@ -757,6 +772,18 @@ export async function inviteReachyPerson(id: string, input: { name: string; role
     return data as { code: string; expiresAt: number }
   } catch (error) {
     throw new Error(isAxiosError(error) ? error.response?.data?.message || error.message : "Enrollment invitation failed.")
+  }
+}
+
+export async function updateReachyIdentityPermissions(id: string, personId: string, permissions: ReachyIdentityPermissions) {
+  try {
+    await api.request({
+      method: "PATCH",
+      url: `${householdPath(id)}/people/${encodeURIComponent(personId)}/permissions`,
+      data: permissions
+    })
+  } catch (error) {
+    throw apiError(error, "Unable to update this Reachy identity")
   }
 }
 

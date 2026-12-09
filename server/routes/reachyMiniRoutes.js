@@ -805,6 +805,16 @@ router.post('/:deviceId/household/invitations', onboardingRateLimit, admin, asyn
   }
 });
 
+router.patch('/:deviceId/household/people/:personId/permissions', commandRateLimit, admin, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const person = await reachyHousehold.setPermissions(String(device._id), req.params.personId, req.body);
+    return res.json({ success: true, person });
+  } catch (error) {
+    return sendError(res, error, 'Could not update this Reachy identity.');
+  }
+});
+
 router.delete('/:deviceId/household/people/:personId', commandRateLimit, admin, async (req, res) => {
   try {
     const device = await reachyMiniService.getRobot(req.params.deviceId);

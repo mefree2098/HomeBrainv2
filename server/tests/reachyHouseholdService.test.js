@@ -2,6 +2,9 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { ReachyHouseholdService, commandFor, match, memoryNote, observation } = require('../services/reachyHouseholdService');
 
+const OWNER = '111111111111111111111111';
+const OTHER_ADMIN = '222222222222222222222222';
+
 function evidence(face, voice, pitch = 0.52) {
   function encode(length, index) {
     const bytes = Buffer.alloc(length * 4);
@@ -19,14 +22,24 @@ function fixtures() {
     lean: async () => resolve()
   });
   const matches = (record, filter) => Object.entries(filter).every(([key, value]) => (
-    key === 'notes.digest' ? !record.notes.some(note => note.digest === value.$ne) : record[key] === value
+    key === 'notes.digest' ? !record.notes.some(note => note.digest === value.$ne)
+      : Array.isArray(record[key]) ? record[key].includes(value) : record[key] === value
   ));
   const people = {
     find: filter => query(() => rows.filter(row => matches(row, filter))),
     findOne: filter => query(() => rows.find(row => matches(row, filter))),
     exists: async filter => rows.some(row => matches(row, filter)),
     countDocuments: async filter => rows.filter(row => matches(row, filter)).length,
-    create: async fields => rows.push({ ...fields, memoryEpoch: 0, enrollmentId: 'enrolled-' + fields.name, notes: [] }),
+    create: async fields => rows.push({
+      ...fields, memoryEpoch: 0, permissionEpoch: 0, enrollmentId: 'enrolled-' + fields.name, notes: []
+    }),
+    findOneAndUpdate: (filter, update) => query(() => {
+      const row = rows.find(record => matches(record, filter));
+      if (!row) return null;
+      Object.assign(row, update.$set);
+      row.permissionEpoch += update.$inc.permissionEpoch;
+      return row;
+    }),
     updateOne: async (filter, update) => {
       const row = rows.find(record => matches(record, filter));
       if (!row) return { matchedCount: 0 };
@@ -47,7 +60,10 @@ function fixtures() {
   let now = 1;
   const service = new ReachyHouseholdService({
     people, robots: { findById: () => query(() => device) },
-    users: { exists: async ({ _id }) => _id === 'matt' },
+    users: {
+      exists: async ({ _id }) => [OWNER, OTHER_ADMIN].includes(_id),
+      find: () => query(() => [{ _id: OWNER, name: 'Matt' }, { _id: OTHER_ADMIN, name: 'Avery' }])
+    },
     devices: { find: () => query(() => [lock]), findOne: () => query(() => lock) },
     key: async () => Buffer.alloc(32, 1), now: () => now, publish: () => {}
   });
@@ -55,7 +71,7 @@ function fixtures() {
   const turn = input => service.turn(device, input, () => connected);
   const finish = (challenge, said, sample) => turn({ id: challenge.capture.id, said, evidence: sample });
   async function enroll(name, role, index, memoryEnabled = true) {
-    const invite = await service.invite(device, 'matt', { name, role, memoryEnabled });
+    const invite = await service.invite(device, OWNER, { name, role, memoryEnabled });
     const start = await turn({ text: 'Let me introduce you to ' + name });
     const front = await finish(start, invite.code, evidence(index, index, 0.52));
     const up = await finish(front, service.words(), evidence(index, index, 0.39));
@@ -83,7 +99,7 @@ test('enrollment requires an admin invitation, its code, matching modalities, an
   const { device, service, rows, turn, finish } = fixtures();
   const text = 'Let me introduce you to Riley';
   assert.match((await turn({ text })).answer, /admin needs to invite/);
-  const { code } = await service.invite(device, 'matt', { name: 'Riley', role: 'member', memoryEnabled: true });
+  const { code } = await service.invite(device, OWNER, { name: 'Riley', role: 'member', memoryEnabled: true });
 
   let start = await turn({ text });
   assert.match((await finish(start, 'wrong code', evidence(1, 1))).answer, /could not verify/);
@@ -105,22 +121,62 @@ test('door approval is bound to the linked administrator and consumed before con
   assert.match((await turn({ text, evidence: evidence(1, 1) })).answer, /enrolled Reachy administrator/);
   assert.match((await turn({ text, evidence: evidence(0, 1) })).answer, /enrolled Reachy administrator/);
   const start = await turn({ text, evidence: evidence(0, 0) });
-  assert.equal((await service.status(device, 'matt')).approval, null);
+  assert.equal((await service.status(device, OWNER)).approval, null);
   await finish(start, service.words(), evidence(0, 0));
-  const { approval } = await service.status(device, 'matt');
+  const { approval } = await service.status(device, OWNER);
   assert.equal(approval.action, 'unlock');
   assert.equal((await service.status(device, 'other')).approval, null);
   const calls = [];
   const control = async (...args) => calls.push(args);
   await assert.rejects(service.approve('kenzie', approval.id, 'other', true, control), /expired|administrator/);
   const results = await Promise.allSettled([
-    service.approve('kenzie', approval.id, 'matt', true, control),
-    service.approve('kenzie', approval.id, 'matt', true, control)
+    service.approve('kenzie', approval.id, OWNER, true, control),
+    service.approve('kenzie', approval.id, OWNER, true, control)
   ]);
   assert.equal(results.filter(entry => entry.status === 'fulfilled').length, 1);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].slice(0, 2), ['front', 'unlock']);
-  assert.equal(calls[0][3].command.actor, 'matt');
+  assert.equal(calls[0][3].command.actor, OWNER);
+});
+
+test('an administrator can list identities and assign different lock and unlock permissions', async () => {
+  const { service, device, turn, finish, enroll } = fixtures();
+  const person = await enroll('Riley', 'member', 2);
+  const before = await service.status(device, OWNER);
+  assert.equal(before.people.length, 1);
+  assert.equal(before.people[0].name, 'Riley');
+  assert.deepEqual(before.people[0].doorActions, []);
+  assert.deepEqual(before.approvers.map(account => account.id), [OWNER, OTHER_ADMIN]);
+
+  await assert.rejects(service.setPermissions('kenzie', person._id, {
+    role: 'member', approverId: null, doorActions: ['unlock']
+  }), /cannot request door actions/);
+  await assert.rejects(service.setPermissions('kenzie', person._id, {
+    role: 'admin', approverId: '777777777777777777777777', doorActions: ['lock']
+  }), /active HomeBrain administrator/);
+  await assert.rejects(service.setPermissions('different-robot', person._id, {
+    role: 'admin', approverId: OTHER_ADMIN, doorActions: ['lock']
+  }), /no longer enrolled/);
+
+  const change = await service.setPermissions('kenzie', person._id, {
+    role: 'admin', approverId: OTHER_ADMIN, doorActions: ['lock']
+  });
+  assert.deepEqual(change.doorActions, ['lock']);
+  const observed = evidence(2, 2);
+  assert.match((await turn({ text: 'Unlock the front door', evidence: observed })).answer, /permission/);
+  const challenge = await turn({ text: 'Lock the front door', evidence: observed });
+  await finish(challenge, service.words(), observed);
+  assert.equal((await service.status(device, OWNER)).approval, null);
+  const { approval } = await service.status(device, OTHER_ADMIN);
+  assert.equal(approval.action, 'lock');
+
+  await service.setPermissions('kenzie', person._id, {
+    role: 'member', approverId: null, doorActions: []
+  });
+  assert.equal((await service.status(device, OTHER_ADMIN)).approval, null);
+  await assert.rejects(service.approve('kenzie', approval.id, OTHER_ADMIN, true, () => {
+    assert.fail('Revoked permission reached the actuator');
+  }), /expired|administrator/);
 });
 
 test('verified purge clears only the requesting speaker and invalidates older memory writes', async () => {

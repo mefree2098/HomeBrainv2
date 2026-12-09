@@ -6,12 +6,18 @@ const Device = require('../models/Device');
 const credentials = require('./workflowCredentialService');
 const eventStream = require('./eventStreamService');
 const { ROLES } = require('../../shared/config/roles');
+const { buildPlatformAccessQuery, USER_PLATFORMS } = require('../utils/userPlatforms');
 const { problem } = require('./siriCommandService');
 
 const LIMIT = 16;
 const INVITE_MS = 10 * 60_000;
 const STEP_MS = 60_000;
-const DENIED = 'I need to recognize an enrolled Reachy administrator before I can request a lock change.';
+const DENIED = 'I need to recognize an enrolled Reachy administrator with permission for that door action.';
+const DOOR_ACTIONS = ['lock', 'unlock'];
+const ACTIVE_ADMINS = {
+  role: ROLES.ADMIN, isActive: true, isReadOnly: { $ne: true },
+  ...buildPlatformAccessQuery(USER_PLATFORMS.HOMEBRAIN)
+};
 const RETRY = 'I could not verify that sample. Please face me in good light, stand alone, and try again.';
 const POSES = ['Look straight at me', 'Tilt your head slightly up', 'Tilt your head slightly down'];
 const WORDS = 'apple beach blue boat candle castle circle cloud coast dance field forest garden green hill island leaf lemon moon music ocean orange paint peach pencil river robin silver sky snow stone train'.split(' ');
@@ -40,6 +46,17 @@ const speakingDevice = device => {
     && settings.cameraEnabled === true && settings.microphoneEnabled === true
     && settings.wakeWordEnabled === true && !reachy.privacyFault;
 };
+
+function canRequestDoorAction(person, action) {
+  return Boolean(person?.adminUserId && person.doorActions?.includes(action));
+}
+
+function publicPerson(row) {
+  return {
+    id: row._id, name: row.name, role: row.adminUserId ? 'admin' : 'member',
+    approverId: row.adminUserId, doorActions: row.doorActions || [], memoryEnabled: row.memoryEnabled
+  };
+}
 
 function commandFor(value) {
   if (typeof value !== 'string' || value.length > 180) return null;
@@ -160,17 +177,49 @@ class ReachyHouseholdService {
 
   async status(device, userId) {
     const deviceId = identifier(device);
-    const rows = await this.people.find({ deviceId }).select('name adminUserId memoryEnabled').limit(LIMIT).lean();
+    const [rows, approvers] = await Promise.all([
+      this.people.find({ deviceId }).select('name adminUserId doorActions permissionEpoch memoryEnabled').limit(LIMIT).lean(),
+      this.users.find(ACTIVE_ADMINS).select('name email').lean()
+    ]);
     const item = this.current(this.approvals, deviceId);
+    const approvedProfile = item && rows.find(row => row._id === item.personId
+      && row.adminUserId === item.userId && row.permissionEpoch === item.permissionEpoch
+      && canRequestDoorAction(row, item.action));
     return {
       enabled: speakingDevice(device),
       ready: device.status === 'online' && device.settings?.reachy?.capabilities?.includes('household_identity') === true,
-      people: rows.map(row => ({ id: row._id, name: row.name, role: row.adminUserId ? 'admin' : 'member',
-        memoryEnabled: row.memoryEnabled })),
-      approval: item?.userId === userId && item.connected() ? {
+      people: rows.map(publicPerson),
+      approvers: approvers.map(user => ({ id: identifier(user), label: user.name || user.email })),
+      approval: approvedProfile && item.userId === userId && item.connected() ? {
         id: item.id, person: item.personName, action: item.action, door: item.doorName, expiresAt: item.expiresAt
       } : null
     };
+  }
+
+  async setPermissions(deviceId, id, input) {
+    const { role, approverId, doorActions } = input || {};
+    if (!['member', 'admin'].includes(role) || !Array.isArray(doorActions)
+      || doorActions.length > DOOR_ACTIONS.length || doorActions.some(action => !DOOR_ACTIONS.includes(action))
+      || new Set(doorActions).size !== doorActions.length) {
+      throw problem(400, 'Choose an identity role and which door requests it can make.');
+    }
+    if (role === 'member' && (approverId || doorActions.length)) {
+      throw problem(400, 'Household member identities cannot request door actions.');
+    }
+    if (role === 'admin' && (typeof approverId !== 'string' || !/^[0-9a-f]{24}$/i.test(approverId)
+      || !await this.users.exists({ ...ACTIVE_ADMINS, _id: approverId }))) {
+      throw problem(400, 'Choose an active HomeBrain administrator to approve door requests.');
+    }
+    const adminUserId = role === 'admin' ? approverId : null;
+    const person = await this.people.findOneAndUpdate({ _id: id, deviceId }, {
+      $set: { adminUserId, doorActions }, $inc: { permissionEpoch: 1 }
+    }, { new: true }).lean();
+    if (!person) throw problem(404, 'This identity is no longer enrolled.');
+    const step = this.current(this.steps, deviceId);
+    if (step?.kind === 'lock' && step.personId === id) this.steps.delete(deviceId);
+    if (this.current(this.approvals, deviceId)?.personId === id) this.approvals.delete(deviceId);
+    this.audit('permissions_changed', deviceId, { personId: id, role, doorActions });
+    return publicPerson(person);
   }
 
   async invite(device, actorId, input) {
@@ -305,7 +354,7 @@ class ReachyHouseholdService {
     const person = await this.recognize(device, input.evidence, connected, command.kind === 'lock');
     if (!connected()) return reply(RETRY);
     if (command.kind === 'identify') return reply(person ? `You're ${person.name}.` : RETRY);
-    if (!person || (command.kind === 'lock' && !person.adminUserId)) {
+    if (!person || (command.kind === 'lock' && !canRequestDoorAction(person, command.action))) {
       return reply(command.kind === 'lock' ? DENIED : RETRY);
     }
     const door = command.kind === 'lock' ? await this.findDoor(command.name) : null;
@@ -313,7 +362,10 @@ class ReachyHouseholdService {
     if (!connected() || this.current(this.steps, deviceId)?.connected()) return reply(RETRY);
     const phrase = this.words();
     const reason = command.kind === 'purge' ? 'clear your conversation memories' : 'verify your lock request';
-    return this.step(deviceId, { ...command, connected, door, personId: person._id, enrollmentId: person.enrollmentId },
+    return this.step(deviceId, {
+      ...command, connected, door, personId: person._id, enrollmentId: person.enrollmentId,
+      permissionEpoch: person.permissionEpoch
+    },
       `To ${reason}, look at me. After the chime, say these words: ${phrase}.`, phrase);
   }
 
@@ -345,11 +397,12 @@ class ReachyHouseholdService {
       this.audit('memory_cleared', deviceId, { personId: person._id });
       return reply(`I cleared your conversation memories, ${person.name}.`);
     }
-    if (!person.adminUserId) return reply(DENIED);
+    if (person.permissionEpoch !== step.permissionEpoch || !canRequestDoorAction(person, step.action)) return reply(DENIED);
     const existing = this.current(this.approvals, deviceId);
     if (existing?.connected()) return reply('There is already a door request waiting for approval.');
     this.put(this.approvals, deviceId, {
       id: crypto.randomUUID(), userId: person.adminUserId, personId: person._id, enrollmentId: person.enrollmentId,
+      permissionEpoch: person.permissionEpoch,
       connected: () => step.connected(), personName: person.name, action: step.action,
       doorId: identifier(step.door), doorName: step.door.name
     }, STEP_MS);
@@ -374,7 +427,9 @@ class ReachyHouseholdService {
     const samples = this.encrypt(invite.samples, `${invite.id}:samples`, key);
     const { id, name, adminUserId, memoryEnabled } = invite;
     // A new profile cannot replace the samples or permissions of an enrolled person.
-    await this.people.create({ _id: id, deviceId, name, adminUserId, memoryEnabled, samples });
+    await this.people.create({
+      _id: id, deviceId, name, adminUserId, memoryEnabled, samples, doorActions: adminUserId ? DOOR_ACTIONS : []
+    });
     this.audit('enrolled', deviceId, { personId: id, role: adminUserId ? 'admin' : 'member' });
     return reply(`Thanks, ${name}. I saved your face and voice profile.`);
   }
@@ -401,8 +456,11 @@ class ReachyHouseholdService {
     }
     const [device, person, actor, door] = await Promise.all([
       this.robots.findById(deviceId).select('deviceType settings.reachy.safeSettings settings.reachy.privacyFault').lean(),
-      this.people.exists({ _id: item.personId, deviceId, enrollmentId: item.enrollmentId, adminUserId: actorId }),
-      this.users.exists({ _id: actorId, role: ROLES.ADMIN, isActive: true, isReadOnly: { $ne: true } }),
+      this.people.exists({
+        _id: item.personId, deviceId, enrollmentId: item.enrollmentId, adminUserId: actorId,
+        permissionEpoch: item.permissionEpoch, doorActions: item.action
+      }),
+      this.users.exists({ ...ACTIVE_ADMINS, _id: actorId }),
       this.devices.findOne({ _id: item.doorId, type: 'lock', isActive: { $ne: false } }).select('name').lean()
     ]);
     if (!speakingDevice(device) || !person || !actor || door?.name !== item.doorName || !item.connected()
