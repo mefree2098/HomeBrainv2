@@ -334,8 +334,8 @@ class ReachyHouseholdService {
     const { version = 1, digits = index === 0, attempts = ENROLLMENT_ATTEMPTS, reason } = options;
     const phrase = digits ? invite.code : this.words();
     const memory = invite.memoryEnabled ? ' I will also remember key things you share.' : '';
-    const codePrompt = reason ? 'After the chime, repeat all six digits one at a time.'
-      : 'After the chime, say the six digits from HomeBrain one at a time.';
+    const codePrompt = reason ? 'After the chime, repeat all six digits with a short pause between each one.'
+      : 'After the chime, say the six digits from HomeBrain with a short pause between each one.';
     let prompt;
     if (digits) {
       const consent = version === 2 ? 'If you agree to save your face and voice profile, get ready to read your code.'

@@ -5,6 +5,7 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable
+from itertools import product
 
 import aiohttp
 import numpy as np
@@ -16,12 +17,18 @@ from .biometrics import BiometricModels, Face
 SAMPLE_RATE = 16_000
 CAPTURE_SECONDS = 6.0
 CODE_CAPTURE_SECONDS = 8.0
+CODE_DECODER_LEAD_IN = bytes(round(SAMPLE_RATE * 0.3) * 2)
 # A code and three samples, each with up to three attempts.
 MAX_HOUSEHOLD_CAPTURES = 12
-ENROLLMENT_DIGITS = [
+ENROLLMENT_DIGITS = (
     "zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+)
+# Vosk uses pairs of words to score transitions. Include every possible digit pair
+# so back-to-back digits can be heard without favoring any particular code.
+ENROLLMENT_CODE_GRAMMAR = json.dumps([
+    *(f"{first} {second}" for first, second in product(ENROLLMENT_DIGITS, repeat=2)),
     "[unk]", "cancel", "stop", "stop listening",
-]
+])
 HOUSEHOLD_REQUEST = re.compile(
     r"^(?:(?:can|could|would|will) you )?(?:please )?(?:"
     r"let me introduce you to\b|who am i\b|do you (?:know|recognize) me\b"
@@ -156,7 +163,10 @@ async def run_household_turn(
 def local_phrase(verifier, pcm: bytes, *, digits: bool = False) -> str:
     # Restrict numeric prompts to the full digit alphabet, including unknown speech and cancellation.
     # The issued code is never passed to the decoder. Other phrases use the normal vocabulary.
-    grammar = (json.dumps(ENROLLMENT_DIGITS),) if digits else ()
+    grammar = (ENROLLMENT_CODE_GRAMMAR,) if digits else ()
+    if digits:
+        # Give the decoder a quiet lead-in even if the speaker starts immediately after the chime.
+        pcm = CODE_DECODER_LEAD_IN + pcm
     decoder = verifier.recognizer_factory(verifier.model, SAMPLE_RATE, *grammar)
     decoder.SetWords(True)
     results = []

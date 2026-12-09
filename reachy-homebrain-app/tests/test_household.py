@@ -98,11 +98,14 @@ async def test_second_code_and_all_three_pose_prompts_stay_in_the_private_turn()
 
 
 def test_digit_decoder_uses_the_whole_alphabet_without_knowing_the_code():
+    audio = bytearray()
+
     class Decoder:
         def SetWords(self, enabled):
             assert enabled
 
-        def AcceptWaveform(self, _):
+        def AcceptWaveform(self, chunk):
+            audio.extend(chunk)
             return False
 
         def FinalResult(self):
@@ -115,12 +118,16 @@ def test_digit_decoder_uses_the_whole_alphabet_without_knowing_the_code():
         def recognizer_factory(model, rate, grammar):
             assert model is Verifier.model
             assert rate == 16_000
-            assert set(json.loads(grammar)) >= {
-                "[unk]", "zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+            words = ["zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+            assert set(json.loads(grammar)) == {
+                "[unk]", "cancel", "stop", "stop listening",
+                *(f"{first} {second}" for first in words for second in words),
             }
             return Decoder()
 
-    assert local_phrase(Verifier(), bytes(64), digits=True) == "two oh three"
+    pcm = b"\x01\x00" * 32
+    assert local_phrase(Verifier(), pcm, digits=True) == "two oh three"
+    assert audio == bytes(9_600) + pcm
 
 
 async def test_ask_keeps_evidence_in_json_instead_of_headers_or_url():
