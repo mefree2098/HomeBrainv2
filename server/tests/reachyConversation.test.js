@@ -535,3 +535,60 @@ test('a room command dispatches to its eligible lights and records a partial fai
   assert.deepEqual(control.mock.calls.map(call => call.arguments.slice(0, 2)).sort(),
     [['desk', 'turn_off'], ['shelf', 'turn_off']]);
 });
+
+test('natural commands control all matching Kitchen lights and follow-ups stay with the same speaker', async t => {
+  const inventory = [
+    { _id: 'bells', type: 'light', name: 'Kitchen Bells', room: 'Unassigned', status: false },
+    { _id: 'sink', type: 'light', name: 'Kitchen Sink Light', room: 'Unassigned', status: true },
+    { _id: 'theater', type: 'light', name: 'Theater Kitchenette Lights', room: 'Theater' },
+    { _id: 'switch', type: 'switch', name: 'Kitchen Appliance Switch' },
+    { _id: 'lock', type: 'lock', name: 'Kitchen Lock' },
+    { _id: 'alarm', type: 'light', name: 'Kitchen Alarm', properties: { supportsAlarm: true } }
+  ];
+  const robot = {
+    _id: 'light-language-robot', supportedWakeWords: ['Hey Anna'],
+    settings: { reachy: { conversation: { enabled: true }, safeSettings: { identityEnabled: true } } }
+  };
+  const people = ['Matt', 'Riley'].map(name => ({ _id: name, name, enrollmentId: 'test', memoryEnabled: false }));
+  const lean = items => ({ lean: async () => items });
+  const receipts = new Map();
+  t.mock.method(devices, 'getAllDevices', async () => inventory);
+  t.mock.method(Device, 'find', () => ({ select: () => lean(inventory) }));
+  for (const Model of [DeviceGroup, Scene, Workflow]) t.mock.method(Model, 'find', () => lean([]));
+  t.mock.method(Receipt.collection, 'createIndex', async () => {});
+  t.mock.method(Receipt, 'findById', id => lean(receipts.get(id)));
+  t.mock.method(Receipt, 'create', async record => receipts.set(record._id, record));
+  t.mock.method(Receipt, 'updateOne', async ({ _id }, { $set }) => Object.assign(receipts.get(_id), $set));
+  t.mock.method(events, 'publishSafe', async () => {});
+  t.mock.method(household, 'recognize', async (_robot, evidence) => people[evidence?.index]);
+  t.mock.method(household, 'recall', async () => []);
+  t.mock.method(household, 'memoryIsCurrent', async () => true);
+  t.mock.method(household, 'remember', async () => {});
+  const model = t.mock.method(localModel, 'answerQuestion', async () => ({ modelConfigured: true, answer: 'Clarify the scope.' }));
+  const control = t.mock.method(devices, 'controlDevice', async () => {});
+  const ask = (question, index = 0) => conversation.invoke(robot, { operation: 'ask', question }, {
+    wakeWord: 'Hey Anna', authorizeIdentity: () => true, evidence: { index }
+  });
+
+  const result = await ask('Could you switch on all the lights in the kitchen?');
+  assert.match(result.answer, /Matt, Turned on kitchen lights/);
+  assert.deepEqual(control.mock.calls.map(call => call.arguments.slice(0, 2)), [['bells', 'turn_on'], ['sink', 'turn_on']]);
+  assert.equal(model.mock.callCount(), 0);
+  const listed = await conversation.invoke(robot, {
+    operation: 'list', kind: 'device', name: 'kitchen lights', onOnly: true
+  });
+  assert.deepEqual(listed.targets.map(target => target.name), ['Kitchen Sink Light']);
+
+  assert.match((await ask('And now turn them back off, please.', 1)).answer, /Which light or room/);
+  assert.equal(control.mock.callCount(), 2);
+  assert.match((await ask('And now turn them back off, please.')).answer, /Turned off kitchen lights/);
+  assert.deepEqual(control.mock.calls.slice(2).map(call => call.arguments.slice(0, 2)),
+    [['bells', 'turn_off'], ['sink', 'turn_off']]);
+
+  await ask('Turn on the kitchen lights except Kitchen Bells.');
+  assert.equal(model.mock.calls.at(-1).arguments[2].registeredTools.some(tool =>
+    tool.spec.function.name === 'homebrain_control'), false);
+  inventory.push({ _id: 'new', type: 'light', name: 'Kitchen New Light' });
+  assert.match((await ask('Turn them back on.')).answer, /Those lights have changed/);
+  assert.equal(control.mock.callCount(), 4);
+});
