@@ -73,10 +73,10 @@ class SiriCommandService {
     Object.assign(this, { store, devices, workflows, scenes, loadTargets, executeCommand, actions, now, heartbeatMs });
   }
 
-  async catalog(user) {
+  async catalog(user, command) {
     const accountId = account(user);
     if (this.loadTargets) {
-      return { success: true, accountId, canExecute: !user.isReadOnly, targets: await this.loadTargets() };
+      return { success: true, accountId, canExecute: !user.isReadOnly, targets: await this.loadTargets(command) };
     }
     const [lights, workflows, scenes] = await Promise.all([
       this.devices.list(), this.workflows.list(), this.scenes.list()
@@ -121,7 +121,7 @@ class SiriCommandService {
     return this.result(record);
   }
 
-  async start(user, input) {
+  async start(user, input, validateTarget) {
     const command = normalizeCommand(user, input, this.actions);
     const hash = fingerprint(command);
     const existing = await this.store.get(command.accountId, command.requestId);
@@ -129,9 +129,10 @@ class SiriCommandService {
       if (existing.fingerprint !== hash) throw problem(409, 'This requestId was already used for another command.');
       return this.result(existing);
     }
-    const catalog = await this.catalog(user);
+    const catalog = await this.catalog(user, command);
     const target = catalog.targets.find((entry) => entry.kind === command.kind && entry.id === command.targetId);
     if (!target) throw problem(404, 'The selected target is unavailable, removed, or disabled. Update the shortcut in Shortcuts.');
+    validateTarget?.(target);
     const record = {
       userId: command.accountId, requestId: command.requestId, fingerprint: hash,
       state: 'running', message: `Started ${target.name}. Check HomeBrain for completion.`,
