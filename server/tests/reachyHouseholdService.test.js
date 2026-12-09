@@ -193,10 +193,14 @@ test('one natural speaking sample enrolls a person after their code and both sig
   const { code } = await service.invite(device, OWNER, { name: 'Riley', role: 'member', memoryEnabled: true });
   const start = await turn({ text: 'Let me introduce you to Riley', enrollmentVersion: 3 });
   assert.equal(start.capture.kind, 'enrollment_code');
+  assert.match(start.answer, /say the six digits from HomeBrain at your normal pace/);
   const codeRetry = await finish(start, 'wrong code', evidence(1, 1));
   assert.equal(codeRetry.capture.kind, 'enrollment_code');
+  assert.match(codeRetry.answer, /repeat all six digits at your normal pace/);
 
-  const sample = await finish(codeRetry, code);
+  const digits = 'zero one two three four five six seven eight nine'.split(' ');
+  const spokenCode = Array.from(code, digit => digits[Number(digit)]).join(' ');
+  const sample = await finish(codeRetry, spokenCode);
   assert.equal(sample.capture.kind, 'enrollment_sample');
   assert.match(sample.answer, /tell me something you like/);
   assert.equal(rows.length, 0);
