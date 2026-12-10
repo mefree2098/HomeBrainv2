@@ -36,15 +36,21 @@ test('real-time speech uses the active voice for an enrolled full wake phrase', 
   const stream = t.mock.method(elevenLabs, 'streamRealtimeSpeech', () => {});
 
   for (const wakeWord of ['Hey Anna', 'Hey Henry']) {
-    await conversation.streamReply(device, { text: 'Hello.', wakeWord });
+    await conversation.streamReply(device, {
+      text: '*Tilts head slightly and moves antennas* Hello. Move antennas slightly. (wiggles antennas)', wakeWord
+    });
   }
   assert.deepEqual(stream.mock.calls.map(call => call.arguments[1]), ['anna-voice', 'henry-voice']);
+  assert.deepEqual(stream.mock.calls.map(call => call.arguments[0]), ['Hello.', 'Hello.']);
+
+  await conversation.streamReply(device, { text: '<|tool_call>call:fake_move{force:10}', wakeWord: 'hey anna' });
+  assert.equal(stream.mock.calls.at(-1).arguments[0], 'Could you ask me again?');
 
   await assert.rejects(conversation.streamReply(device, { text: 'Hello.', wakeWord: 'Anna' }), { status: 403 });
   await assert.rejects(conversation.streamReply(device, { text: 'Hello.', wakeWord: 'Hey Hannah' }), { status: 403 });
   device.settings.reachy.safeSettings.wakeWordEnabled = false;
   await assert.rejects(conversation.streamReply(device, { text: 'Hello.', wakeWord: 'Hey Henry' }), { status: 403 });
-  assert.equal(stream.mock.callCount(), 2);
+  assert.equal(stream.mock.callCount(), 3);
 });
 
 test('saved wake personalities follow the confirmed wake phrase and its conversation history', async (t) => {
@@ -218,6 +224,85 @@ test('a paired movement turn grounds the local model and actuates only the curre
   }
   assert.match(conversation.previewBodyPrompt(device), /This is the HomeBrain preview/);
   assert.equal(dispatch.mock.callCount(), 1);
+});
+
+test('an explicit head tilt and antenna request runs the bounded pose without a model', async (t) => {
+  const device = {
+    _id: 'reachy-tilt-fixture', supportedWakeWords: ['Hey Anna'],
+    settings: { registered: true, reachy: {
+      state: { motorMode: 'enabled', awake: true },
+      capabilityMetadata: { actions: ['play_emotion'] },
+      conversation: { enabled: true }
+    } }
+  };
+  t.mock.method(reachyMiniService, 'isConnected', () => true);
+  t.mock.method(reachyMiniService, 'getRobot', async () => device);
+  t.mock.method(events, 'publishSafe', async () => {});
+  const dispatch = t.mock.method(reachyMiniService, 'dispatchCommand', async () => ({ status: 'completed' }));
+  const model = t.mock.method(localModel, 'answerQuestion', async () => ({
+    modelConfigured: true, answer: 'I can do a curious pose.'
+  }));
+  const input = { operation: 'ask', question: 'Hey Anna, could you tilt your head slightly and move your antennas?' };
+  const options = { wakeWord: 'Hey Anna', authorizeMotion: () => true };
+
+  assert.equal((await conversation.invoke(device, input, options)).answer, 'There you go.');
+  assert.equal(model.mock.callCount(), 0);
+  assert.equal(dispatch.mock.callCount(), 1);
+  assert.deepEqual(dispatch.mock.calls[0].arguments.slice(0, 3), [device._id, 'play_emotion', { emotion: 'curious' }]);
+  assert.equal(dispatch.mock.calls[0].arguments[3].awaitTerminal, true);
+
+  assert.match((await conversation.invoke(device, input, { ...options, authorizeMotion: () => false })).answer, /couldn't confirm/);
+  await conversation.invoke(device, { ...input, question: 'How can you tilt your head and move your antennas?' }, options);
+  await conversation.invoke(device, input, { wakeWord: options.wakeWord });
+  assert.equal(dispatch.mock.callCount(), 1);
+  assert.equal(model.mock.callCount(), 2);
+});
+
+test('a live opted-in conversation can play one expression and speaks only the dialogue', async (t) => {
+  const device = {
+    _id: 'reachy-expression-fixture', supportedWakeWords: ['Hey Anna'],
+    settings: { registered: true, reachy: {
+      state: { motorMode: 'enabled', awake: true },
+      safeSettings: { idleMotionEnabled: true },
+      capabilityMetadata: { actions: ['play_emotion'] },
+      conversation: {
+        enabled: true, provider: 'omlx', address: 'http://127.0.0.1:8000', model: 'fixture'
+      }
+    } }
+  };
+  t.mock.method(reachyMiniService, 'isConnected', () => true);
+  t.mock.method(reachyMiniService, 'getRobot', async () => device);
+  t.mock.method(events, 'publishSafe', async () => {});
+  const dispatch = t.mock.method(reachyMiniService, 'dispatchCommand', async () => ({ status: 'completed' }));
+  const toolName = 'homebrain_reachy_expression';
+  const call = emotion => ({ function: { name: toolName, arguments: JSON.stringify({ emotion }) } });
+  const chat = t.mock.fn(async (messages, _settings, _capabilities, options) => {
+    const tool = options.tools.find(tool => tool.function.name === toolName);
+    if (tool && !messages.some(message => message.role === 'tool')) {
+      assert.match(messages[0].content, /only the words you would say aloud/);
+      return { message: { tool_calls: [call('curious'), call('happy')] } };
+    }
+    return { message: {
+      content: 'Tilt head slightly and move antennas. <|tool_call>call:fake_move{}<tool_call|> How interesting (tell me more)!'
+    } };
+  });
+  const connection = {
+    provider: { chat },
+    settings: { ...omlxSettings.settingsFor({ webSearchMode: 'disabled' }), model: 'fixture' },
+    capabilities: { models: [{ id: 'fixture', chat: true }], capabilities: { search: { state: 'available' } }, mcp: { tools: [] } }
+  };
+  const input = { operation: 'ask', question: 'I brought you a surprise!' };
+  const options = { wakeWord: 'Hey Anna', connection, authorizeMotion: () => true };
+
+  assert.equal((await conversation.invoke(device, input, options)).answer, 'How interesting (tell me more)!');
+  assert.equal(dispatch.mock.callCount(), 1);
+  assert.deepEqual(dispatch.mock.calls[0].arguments.slice(0, 3), [device._id, 'play_emotion', { emotion: 'curious' }]);
+
+  await conversation.invoke(device, input, { wakeWord: options.wakeWord, connection });
+  device.settings.reachy.safeSettings.idleMotionEnabled = false;
+  await conversation.invoke(device, input, options);
+  assert.equal(dispatch.mock.callCount(), 1);
+  assert(chat.mock.calls.slice(2).every(call => call.arguments[3].tools.every(tool => tool.function.name !== toolName)));
 });
 
 test('a camera question uses one authorized snapshot and the loaded vision model', async (t) => {
