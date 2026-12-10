@@ -37,6 +37,7 @@ const actions = {
   workflow: new Set(['run'])
 };
 const text = value => typeof value === 'string' ? value.trim() : '';
+const noDialogue = 'Could you ask me again?';
 function settingsFor(device, wakeWord = '') {
   const saved = device.settings?.reachy?.conversation || {};
   const prompt = saved.wakeWordPrompts?.[wakeWord];
@@ -329,7 +330,7 @@ async function streamReply(device, input, signal) {
     voiceId = text(profile?.voiceId);
   }
   if (!voiceId) throw problem(503, 'The selected HomeBrain profile has no active ElevenLabs voice.');
-  return elevenLabsService.streamRealtimeSpeech(reply, voiceId, { signal });
+  return elevenLabsService.streamRealtimeSpeech(embodiment.spokenDialogue(reply) || noDialogue, voiceId, { signal });
 }
 
 const ordinaryControl = /^(?:turn|switch|toggle|set|dim|brighten|activate|run|start|enable|disable)\b/;
@@ -468,8 +469,15 @@ async function answerMotion(device, question, settings, robot, motion, options) 
   const tool = embodiment.createMotionTool(id(device), motion, robot, options.authorizeMotion);
   const fallback = { modelConfigured: true, answer: "I couldn't confirm that movement." };
   try {
-    const answer = await localModel.answerQuestion(question, settings, { ...options, motionTool: tool, onEvent: undefined });
-    return tool.completed || !answer.modelConfigured ? answer : fallback;
+    if (motion.preset) {
+      await tool.run(motion.preset, options.signal);
+      return tool.completed ? { modelConfigured: true, answer: 'There you go.' } : fallback;
+    }
+    const result = await localModel.answerQuestion(question, settings, { ...options, motionTool: tool, onEvent: undefined });
+    if (!result.modelConfigured) return result;
+    return tool.completed
+      ? { ...result, answer: embodiment.spokenDialogue(result.answer) || 'I completed the movement.' }
+      : fallback;
   } catch (error) {
     if (options.signal?.aborted) throw error;
     return tool.completed ? { modelConfigured: true, answer: 'I completed the movement.' } : fallback;
@@ -517,12 +525,15 @@ async function invoke(device, input, options = {}) {
     const lightContext = previousLights
       ? 'The current speaker’s recent lighting target was ' + JSON.stringify(previousLights.target.name) + '.'
       : '';
-    const bodyPrompt = [embodiment.buildBodyPrompt(robot, { wakeWord, movement: Boolean(motion) }), personalContext, lightContext]
-      .filter(Boolean).join('\n\n');
     const phrase = commandPhrase(input.question);
     const spokenControl = spokenLightControl(phrase);
     const controlAllowed = household && wakeWord && (spokenControl || ordinaryControl.test(phrase))
       && !qualifiedControl.test(phrase) && connected();
+    const expression = !camera && !motion && !controlAllowed && wakeWord && options.authorizeMotion
+      ? embodiment.expressionTool(id(device), robot, options.authorizeMotion) : null;
+    const bodyPrompt = [embodiment.buildBodyPrompt(robot, {
+      wakeWord, movement: Boolean(motion && !motion.preset), expression: Boolean(expression)
+    }), personalContext, lightContext].filter(Boolean).join('\n\n');
     const quick = spokenControl || options.quickControl;
     const runControl = (input, expectedTarget) => runVoiceControl(
       device, input, () => connected() && !options.signal?.aborted, selectionKey, expectedTarget
@@ -563,9 +574,13 @@ async function invoke(device, input, options = {}) {
       const turnHistory = person ? reachyHousehold.recentHistory(person, personalScope) : history;
       const registeredTools = nativeTools(device);
       if (controlAllowed) registeredTools.push(voiceControlTool(runControl));
-      output = await localModel.answerQuestion(input.question, settings, {
+      if (expression) registeredTools.push(expression);
+      const result = await localModel.answerQuestion(input.question, settings, {
         ...options, history: turnHistory, voice: true, bodyPrompt, registeredTools
       });
+      output = result.modelConfigured
+        ? { ...result, answer: embodiment.spokenDialogue(result.answer) || noDialogue }
+        : result;
       if (person && !options.signal?.aborted && connected() && await reachyHousehold.memoryIsCurrent(person)) {
         await reachyHousehold.remember(person, input.question);
         if (output.modelConfigured && connected() && await reachyHousehold.memoryIsCurrent(person)) {

@@ -11,14 +11,34 @@ const body = [
   'The stock Reachy daemon owns motors, motion limits, media and apps. The HomeBrain companion uses the Reachy SDK to execute bounded commands. The configured local model supplies your reasoning. The active wake voice speaks your answer through the robot speaker.',
   'The SDK represents the head as a 4×4 pose and uses radians for the right and left antenna joints and base yaw. HomeBrain accepts named directions and poses, plus absolute base rotation in degrees from neutral.',
   'You receive a speech transcript for voice turns. Ground descriptions of the room in a current camera frame. HomeBrain can request one frame for a camera question when on-demand vision and snapshots are enabled. A frame covers the direction your head is facing at capture time.',
-  'Use plain spoken sentences in replies. For an explicit body movement request, use the offered HomeBrain motion tool and report movement from its confirmed result. Treat a pose or gesture request as distinct from moving through the room or handling an object.',
+  'Your response goes straight to speech. Write only the words you would say aloud. Leave out stage directions, descriptions of your gestures, and tool-call syntax, including actions in asterisks, brackets, or parentheses.',
+  'When a movement tool is offered, use its actual function interface to move. Report an explicitly requested movement only after the tool confirms it. Treat a pose or gesture request as distinct from moving through the room or handling an object.',
   'HomeBrain supplies your saved home and current local time. Use the offered HomeBrain lookup tools for eligible lights, switches, rooms, scenes, and workflows. Use indoor climate readings for temperature, humidity, air quality and thermostat measurements. Use stored home weather for outdoor conditions and forecasts.',
   'The companion handles the chime, turn-taking, listening interruptions and thinking animations. Motor mode, sleep, volume and privacy settings, app switching, and updates are managed through the owner controls.'
 ].join(' ');
 
 const motionToolName = 'homebrain_reachy_motion';
 const choice = values => ({ type: 'string', enum: values });
+const expressivePose = {
+  command: 'play_emotion',
+  toolName: 'homebrain_reachy_expression',
+  field: 'emotion',
+  schema: choice(['curious', 'happy', 'listening']),
+  description: 'Optionally make one small expression when it fits the conversation. Curious tilts the head and moves the antennas. Speak naturally after the gesture without narrating it.'
+};
+const tiltHead = '(?:slightly |gently )?tilt (?:your |the )?head(?: slightly| gently| a little)?';
+const moveAntennas = '(?:move|wiggle|wave) (?:both (?:of )?)?(?:your |the )?(?:antennas?|antennae)(?: a little)?';
 const commands = [
+  {
+    command: 'play_emotion',
+    request: new RegExp(`^(?:${tiltHead} and ${moveAntennas}|${moveAntennas} and ${tiltHead}|${tiltHead})$`),
+    preset: { emotion: 'curious' }
+  },
+  {
+    command: 'play_move',
+    request: new RegExp(`^${moveAntennas}$`),
+    preset: { move: 'greet' }
+  },
   {
     command: 'look',
     request: /^(?:(?:look|turn your head|move your head|face) (?:a little )?(?:to (?:the |your )?)?(?:left|right|up|down|(?:straight )?ahead|center|forward)|face me|turn your head (?:toward|towards|to face) me)$/,
@@ -45,7 +65,7 @@ const commands = [
   },
   {
     command: 'play_move',
-    request: /^(?:nod(?: your head)?|shake your head|dance|do (?:a |your )?(?:little )?(?:dance|nod|head shake)|celebrate|greet me|wiggle (?:both |your |the )*antennas?)$/,
+    request: /^(?:nod(?: your head)?|shake your head|dance|do (?:a |your )?(?:little )?(?:dance|nod|head shake)|celebrate|greet me)$/,
     description: 'Perform one short built-in gesture. The greet gesture waves the antennas and turns the head slightly.',
     capability: 'nod, head shake, greeting, celebration and short dance',
     field: 'move',
@@ -67,7 +87,7 @@ const commands = [
   }
 ];
 
-function buildBodyPrompt(robot, { wakeWord, preview = false, movement = false } = {}) {
+function buildBodyPrompt(robot, { wakeWord, preview = false, movement = false, expression = false } = {}) {
   const voiceName = robot.supportedWakeWords?.find(value => typeof value === 'string' && value.toLowerCase() === wakeWord)?.slice(4);
   const version = value => /^\d+\.\d+\.\d+$/.test(value || '') ? value : 'unreported';
   const motorMode = ['enabled', 'disabled', 'gravity_compensation'].includes(robot.state?.motorMode)
@@ -75,7 +95,7 @@ function buildBodyPrompt(robot, { wakeWord, preview = false, movement = false } 
   const settings = robot.settings;
   const vision = settings?.cameraEnabled && settings.snapshotEnabled
     && settings.visionMode === 'on_demand' && !robot.privacyFault ? 'enabled' : 'unavailable';
-  const supported = commands.filter(({ command }) => robot.supportedActions.includes(command))
+  const supported = commands.filter(({ capability, command }) => capability && robot.supportedActions.includes(command))
     .map(({ capability }) => capability);
   if (settings?.speechDirectionEnabled && robot.supportedActions.includes('look')) supported.push('turn the head toward active speech');
   return [
@@ -86,8 +106,9 @@ function buildBodyPrompt(robot, { wakeWord, preview = false, movement = false } 
       ', motor mode ' + motorMode + ', on-demand vision ' + vision +
       ', daemon ' + version(robot.daemonVersion) + ', SDK ' + version(robot.sdkVersion) + '.',
     supported.length ? 'Reported companion movement controls. ' + supported.join('. ') + '.' : '',
-    movement ? 'Call ' + motionToolName + ' once for this movement request. Use the robot result to give a brief confirmation.' :
-      'Describe movement abilities as capabilities. A motion tool is offered on explicit, paired movement turns.'
+    movement ? 'Call ' + motionToolName + ' once for this movement request. Use the robot result to give a brief confirmation.' : '',
+    expression ? 'Use ' + expressivePose.toolName + ' for an occasional brief expression if it fits your reply.' : '',
+    !movement && !expression ? 'Describe movement abilities as capabilities.' : ''
   ].filter(Boolean).join('\n\n');
 }
 
@@ -97,6 +118,7 @@ function requestedMotion(question, wakeWord) {
     phrase = phrase.slice(wakeWord.length).replace(/^[ ,.!?:-]+/, '');
   }
   phrase = phrase.replace(/^(?:please[ ,]+)?(?:(?:could|can|would|will) you )?(?:please )?/, '')
+    .replace(/, and /g, ' and ')
     .replace(/(?:[, ]+(?:once|for me|please))*[.!?]*$/, '');
   return commands.find(({ request }) => request.test(phrase));
 }
@@ -112,7 +134,7 @@ function motionUnavailable(robot, command) {
 }
 
 function createMotionTool(deviceId, motion, robot, authorizeConnection) {
-  const { command, field, description, schema } = motion;
+  const { command, field, description, schema, toolName = motionToolName } = motion;
   const properties = field ? {
     [field]: field === 'direction' && !robot.settings.speechDirectionEnabled
       ? choice(schema.enum.filter(value => value !== 'speaker')) : schema
@@ -123,7 +145,7 @@ function createMotionTool(deviceId, motion, robot, authorizeConnection) {
     spec: {
       type: 'function',
       function: {
-        name: motionToolName,
+        name: toolName,
         description,
         parameters: {
           type: 'object', properties, required: field ? [field] : [], additionalProperties: false
@@ -137,6 +159,9 @@ function createMotionTool(deviceId, motion, robot, authorizeConnection) {
       const current = reachy.sanitizeRobot(await reachy.getRobot(deviceId));
       const unavailable = motionUnavailable(current, command);
       if (unavailable) throw problem(409, unavailable);
+      if (motion === expressivePose && (!current.settings.idleMotionEnabled || current.state?.activeMotion)) {
+        throw problem(409, 'Conversational expressions are paused.');
+      }
       if (args.direction === 'speaker' && !current.settings.speechDirectionEnabled) {
         throw problem(409, 'Direction-of-speech sensing is disabled.');
       }
@@ -150,4 +175,23 @@ function createMotionTool(deviceId, motion, robot, authorizeConnection) {
   return tool;
 }
 
-module.exports = { buildBodyPrompt, requestedMotion, motionUnavailable, createMotionTool };
+function expressionTool(deviceId, robot, authorizeConnection) {
+  if (!robot.settings.idleMotionEnabled || motionUnavailable(robot, expressivePose.command)) return null;
+  return createMotionTool(deviceId, expressivePose, robot, authorizeConnection);
+}
+
+const toolMarkup = /<\|?tool_call\|?>[\s\S]*?(?:<tool_call\|>|<\/\|?tool_call\|?>|$)/gi;
+const markedDirection = /^(?:(?:stage direction|action|gesture)\s*:|(?:nods?|blinks?|smiles?|grins?|giggles?|laughs?)\b|(?:tilt|move|wiggle|wave|turn|raise|lower|perk|twitch|shake)(?:s|ing)?\b[^.!?]*\b(?:head|antennas?|antennae)\b)/i;
+const bareDirection = /(?<=^|[.!?][ \t])[ \t]*(?:(?:tilts? (?:its )?head|(?:moves?|wiggles?|waves?|raises?|lowers?) (?:its )?(?:antennas?|antennae))\b[^.!?\r\n]*|nods(?: once| slowly)?|stage direction[ \t]*:[^.!?\r\n]*)(?:[.!?]+[ \t]*|(?=\r?$))/gim;
+
+function spokenDialogue(reply) {
+  if (typeof reply !== 'string') return '';
+  const dialogue = reply
+    .replace(toolMarkup, '')
+    .replace(/(\*{1,2})([^*\n]+)\1|\(([^)\n]+)\)|\[([^\]\n]+)\]/g, (whole, _stars, starred, parenthetical, bracketed) =>
+      markedDirection.test((starred ?? parenthetical ?? bracketed).trim()) ? '' : whole)
+    .replace(bareDirection, '');
+  return dialogue === reply ? reply.trim() : dialogue.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+([.!?,])/g, '$1').trim();
+}
+
+module.exports = { buildBodyPrompt, requestedMotion, motionUnavailable, createMotionTool, expressionTool, spokenDialogue };
