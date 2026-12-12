@@ -45,6 +45,63 @@ def controller(robot: FakeRobot) -> RobotController:
     return value
 
 
+def test_sleep_pauses_tracking_and_idle_until_native_wake(controller, robot):
+    controller.tracking.request("explicit", 0.8)
+    controller.tracking.request("presence", 0.01)
+    controller.apply_operational_settings({"idleMotionEnabled": True})
+    assert controller.execute_message(command("sleep", "sleep"))["success"]
+    assert controller.state()["sleeping"]
+    assert not controller.state()["faceTracking"]
+    assert not controller.state()["idleMotionEnabled"]
+    assert controller.execute_message(command("look", "look"))["status"] == "rejected"
+    assert controller.execute_message(command("again", "sleep"))["details"]["alreadySleeping"]
+    assert controller.execute_message(command("wake", "wake"))["success"]
+    assert controller.state()["awake"]
+    assert controller.state()["faceTracking"]
+    assert controller.state()["idleMotionEnabled"]
+    assert robot.calls[-7:] == [
+        ("stop_head_tracking", None), ("disable_wobbling", None), ("goto_sleep", None),
+        ("enable_motors", None), ("wake_up", None), ("start_head_tracking", 0.8),
+        ("enable_wobbling", None),
+    ]
+
+
+def test_wake_respects_new_settings_and_stop(controller, robot):
+    controller.tracking.request("explicit", 1)
+    controller.apply_operational_settings({"idleMotionEnabled": True})
+    controller.execute_message(command("sleep", "sleep"))
+    controller.configure_privacy(camera_enabled=False, speech_direction_enabled=False,
+                                 face_tracking_default=False)
+    controller.apply_operational_settings({"idleMotionEnabled": False})
+    assert controller.execute_message(command("wake", "wake"))["success"]
+    assert not controller.tracking.active and not controller.idle_motion_enabled
+    controller.execute_message(command("sleep2", "sleep"))
+    controller.apply_operational_settings({"idleMotionEnabled": True})
+    assert not controller.idle_motion_enabled
+    controller.apply_safe_policy("neutral")
+    assert controller.sleeping
+    assert controller.execute_message(command("wake2", "wake"))["success"]
+    assert not controller.idle_motion_enabled
+    assert robot.calls.count(("enable_wobbling", None)) == 1
+
+
+def test_failed_sleep_restores_autonomy_and_failed_wake_stays_asleep(controller):
+    def fail(**kwargs):
+        raise RuntimeError("motion failed")
+
+    controller.tracking.request("presence", 0.01)
+    controller.apply_operational_settings({"idleMotionEnabled": True})
+    sleep = controller.motion.sleep
+    controller.motion.sleep = fail
+    assert not controller.execute_message(command("sleep", "sleep"))["success"]
+    assert not controller.sleeping and controller.tracking.active and controller.idle_motion_enabled
+    controller.motion.sleep = sleep
+    assert controller.execute_message(command("retry", "sleep"))["success"]
+    controller.motion.wake = fail
+    assert not controller.execute_message(command("wake", "wake"))["success"]
+    assert controller.sleeping and not controller.tracking.active and not controller.idle_motion_enabled
+
+
 @pytest.mark.parametrize(
     ("action", "parameters"),
     [

@@ -693,6 +693,7 @@ function normalizeRobotState(input = {}) {
   const motorMode = trimString(input.motorMode, 32).toLowerCase();
   if (motorMode && MOTOR_MODES.has(motorMode)) output.motorMode = motorMode;
   if (typeof input.faceTracking === 'boolean') output.faceTracking = input.faceTracking;
+  if (typeof input.idleMotionEnabled === 'boolean') output.idleMotionEnabled = input.idleMotionEnabled;
   if (typeof input.personPresent === 'boolean') output.personPresent = input.personPresent;
   if (typeof input.speechDetected === 'boolean') output.speechDetected = input.speechDetected;
   if (typeof input.awake === 'boolean') output.awake = input.awake;

@@ -31,6 +31,7 @@ export interface ReachyMiniRuntimeState {
   cameraActive?: boolean
   currentEmotion?: string | null
   faceTracking?: boolean
+  idleMotionEnabled?: boolean
   activeMotion?: string | null
   personPresent?: boolean
   awake?: boolean

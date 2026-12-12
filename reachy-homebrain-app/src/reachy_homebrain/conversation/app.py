@@ -10,6 +10,7 @@ from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from uuid import uuid4
 
 import aiohttp
 import numpy as np
@@ -79,8 +80,21 @@ def ready_chime() -> np.ndarray:
     return (0.64 * envelope * np.sin(phase)).astype(np.float32)
 
 
-def write_ready_chime(path: Path) -> None:
-    pcm = np.rint(ready_chime() * 32767).astype("<i2")
+def sleep_snore() -> np.ndarray:
+    """A single two-second breath with a fluttering inhale and a soft whistled exhale."""
+    t = np.arange(2 * SAMPLE_RATE) / SAMPLE_RATE
+    inhale = np.sin(np.pi * np.clip(t / 1.15, 0, 1)) ** 1.5
+    exhale = np.sin(np.pi * np.clip((t - 1.15) / 0.85, 0, 1)) ** 2
+    phase = 2 * np.pi * np.cumsum(125 + 34 * inhale + 4 * np.sin(31 * t)) / SAMPLE_RATE
+    flutter = 0.65 + 0.35 * np.sin(2 * np.pi * (23 * t + 5 * t**2))
+    rumble = flutter * (np.sin(phase) + 0.55 * np.sin(2 * phase) + 0.32 * np.sin(3 * phase))
+    breath = np.convolve(np.random.default_rng(7).normal(size=t.size), np.ones(12) / 12, mode="same")
+    whistle = np.sin(2 * np.pi * (880 * t - 76 * t**2))
+    return (0.19 * inhale * (rumble + breath) + 0.09 * exhale * (whistle + breath)).astype(np.float32)
+
+
+def write_cue(path: Path, samples: np.ndarray) -> None:
+    pcm = np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2")
     with wave.open(str(path), "wb") as sound:
         sound.setnchannels(1)
         sound.setsampwidth(2)
@@ -134,6 +148,8 @@ class WakeConversationClient(HomeBrainClient):
         self.capture_reported = False
         self.wake_monitor_reported = False
         self.ready_chime_file: str | None = None
+        self.snore_file: str | None = None
+        self.sleep_transition = asyncio.Lock()
 
     async def _audio_loop(self, stop_event: Event) -> None:
         await self.authenticated.wait()
@@ -147,16 +163,20 @@ class WakeConversationClient(HomeBrainClient):
             try:
                 directory = cue_files.enter_context(TemporaryDirectory(prefix="reachy-ready-chime-"))
                 path = Path(directory) / "ready.wav"
-                write_ready_chime(path)
+                write_cue(path, ready_chime())
+                snore = Path(directory) / "snore.wav"
+                write_cue(snore, sleep_snore())
             except OSError:
                 LOGGER.warning("Reachy could not prepare the wake sound file. Using the audio stream.")
             else:
                 self.ready_chime_file = str(path)
+                self.snore_file = str(snore)
             warmup = asyncio.create_task(self._load_identity_models(), name="reachy-household-models")
             try:
                 await self._run_voice_audio(stop_event)
             finally:
                 self.ready_chime_file = None
+                self.snore_file = None
                 warmup.cancel()
                 await asyncio.gather(warmup, return_exceptions=True)
 
@@ -184,6 +204,7 @@ class WakeConversationClient(HomeBrainClient):
     def _household_allowed(self) -> bool:
         return (
             self._accept_wake()
+            and not self.controller.sleeping
             and self._privacy["identityEnabled"]
             and self.identity_models is not None
         )
@@ -406,12 +427,73 @@ class WakeConversationClient(HomeBrainClient):
     def _accept_wake(self) -> bool:
         return (
             self.authenticated.is_set()
+            and not self._update_quiescing
+            and not self.sleep_transition.locked()
             and not self._privacy_transition
             and self._privacy_fault is None
             and self._privacy["microphoneEnabled"]
             and self._privacy["wakeWordEnabled"]
             and self._wake_config_pending is None
         )
+
+    def _request_voice_motion(self, action: str, phrase: str) -> None:
+        message = {"type": "robot_command", "commandId": str(uuid4()), "action": action}
+        self._admit_robot_command(message)
+        generation = self._audio_recording_generation
+
+        async def run() -> None:
+            if not self._accept_wake() or generation != self._audio_recording_generation:
+                return
+            result = await self._execute_robot_command(message, action)
+            if (
+                action == "wake" and result.get("success") and self._accept_wake()
+                and generation == self._audio_recording_generation and not self.controller.sleeping
+                and message["_homebrainArrivalEpoch"] == self.controller.admit_arrival(stop=False)
+            ):
+                self.stats["wakeWordsDetected"] += 1
+                self.command_threshold = self.verifier.command_threshold()
+                self.capture_reported = True
+                self.reply_deadline = time.monotonic() + REPLY_TIMEOUT_SECONDS
+                self.handler.greet_after_wake(phrase)
+            LOGGER.info("Voice %s command %s", action, result.get("status"))
+            await self._report_robot_command(result, local=True)
+
+        task = asyncio.create_task(run(), name=f"reachy-voice-{action}")
+        self._message_tasks.add(task)
+        task.add_done_callback(self._message_task_done)
+
+    async def _execute_robot_command(self, message: dict, action: str) -> dict:
+        if action not in {"sleep", "wake"}:
+            return await super()._execute_robot_command(message, action)
+        if "_homebrainArrivalEpoch" not in message:
+            self._admit_robot_command(message)
+        async with self.sleep_transition:
+            active = self.handler.reply_wake_word is not None
+            self.handler.end_turn()
+            self._clear_wake_history()
+            if active:
+                await self.stream.clear_audio_queue()
+            if action == "sleep":
+                self.tts.invalidate()
+            result = await super()._execute_robot_command(message, action)
+            self._clear_wake_history()
+            self.wake_monitor_reported = False
+            self.rearm_at = time.monotonic() + ECHO_TAIL_SECONDS
+            if (
+                action == "sleep" and result.get("success") and not result.get("duplicate")
+                and not result["details"].get("alreadySleeping")
+                and message.get("_homebrainArrivalEpoch") == self.controller.admit_arrival(stop=False)
+            ):
+                try:
+                    if self.snore_file:
+                        self.robot.media.play_sound(self.snore_file)
+                    else:
+                        self.robot.media.push_audio_sample(sleep_snore())
+                    self.rearm_at += 2.0
+                    LOGGER.info("Queued two-second sleep snore")
+                except (OSError, RuntimeError, ValueError):
+                    LOGGER.warning("Reachy could not play the sleep sound")
+            return result
 
     async def _on_pcm(self, pcm: bytes) -> None:
         if self.verifier is None or self.wake_word is None or not self._accept_wake():
@@ -423,6 +505,19 @@ class WakeConversationClient(HomeBrainClient):
         if self._tts_lock.locked():
             self.rearm_at = now + ECHO_TAIL_SECONDS
             self._clear_wake_history()
+            return
+        if self.controller.sleeping:
+            if now < self.rearm_at:
+                return
+            generation = self._audio_recording_generation
+            epoch = self.controller.admit_arrival(stop=False)
+            phrase = await asyncio.to_thread(self.verifier.process_sleep, pcm, self.wake_word)
+            if (
+                phrase and self.controller.sleeping and self._accept_wake()
+                and generation == self._audio_recording_generation
+                and epoch == self.controller.admit_arrival(stop=False)
+            ):
+                self._request_voice_motion("wake", phrase)
             return
         if self.private_capture is not None:
             self.private_capture.feed(pcm)
@@ -493,7 +588,7 @@ class WakeConversationClient(HomeBrainClient):
             await self._start_turn(follow_up, candidate.audio + following_pcm, acknowledged=False)
 
     async def _start_turn(self, phrase: str, pcm: bytes, *, acknowledged: bool, preroll: bytes = b"") -> None:
-        if not self._accept_wake():
+        if not self._accept_wake() or self.controller.sleeping:
             return
         self.follow_up = None
         self.handler.begin_turn(phrase, follow_up=not acknowledged)
@@ -552,6 +647,9 @@ class WakeConversationClient(HomeBrainClient):
         handler = self.handler
         if handler.stop_requested:
             await self._stop_reply()
+            return
+        if handler.sleep_requested:
+            self._request_voice_motion("sleep", handler.reply_wake_word)
             return
         if handler.command_ready and not self.capture_reported:
             self.verifier.reset()
