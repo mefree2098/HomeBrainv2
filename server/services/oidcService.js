@@ -24,6 +24,12 @@ const DEFAULT_CLIENT_ID = 'homebrain-axiom';
 const DEFAULT_AUDIOBOOK_CLIENT_ID = 'homebrain-audiobook';
 const DEFAULT_AGENTOPS_CLIENT_ID = 'homebrain-agentops';
 const DEFAULT_S2_CLIENT_ID = 'homebrain-s2-voice-studio';
+const MUSIC_CLIENT_ID = 'homebrain-ace-music';
+const MUSIC_ORIGIN = 'https://music.freestonefamily.com';
+
+function canUseMusic(user) {
+  return user?.isActive === true && !user.isReviewSandbox && hasPlatformAccess(user, 'music');
+}
 const DEFAULT_S2_REDIRECT_URI = 'https://s2.ntechr.com/auth/oidc/callback';
 const DEFAULT_AGENTOPS_REDIRECT_URIS = Object.freeze([
   'https://agentops.ntechr.com/auth/callback',
@@ -204,7 +210,11 @@ async function ensureManagedClient(summary, { clientId, redirectUri, redirectUri
   let clientDirty = false;
   const currentRedirectUris = uniqueStrings(client.redirectUris || []);
   const missingRedirectUris = desiredRedirectUris.filter((uri) => !currentRedirectUris.includes(uri));
-  if (missingRedirectUris.length > 0) {
+  if (clientId === MUSIC_CLIENT_ID && (missingRedirectUris.length || currentRedirectUris.length !== 1)) {
+    client.redirectUris = desiredRedirectUris;
+    clientDirty = true;
+    summary.updatedClients.push(`${clientId}:redirectUris`);
+  } else if (missingRedirectUris.length > 0) {
     client.redirectUris = [...currentRedirectUris, ...missingRedirectUris];
     clientDirty = true;
     summary.updatedClients.push(`${clientId}:redirectUris`);
@@ -316,6 +326,14 @@ async function ensureBootstrapState({ actor = 'system:oidc-bootstrap' } = {}) {
     redirectUri: deriveS2RedirectUri(),
     name: 'S2 Voice Studio',
     platform: 'custom',
+    actor
+  });
+
+  await ensureManagedClient(summary, {
+    clientId: MUSIC_CLIENT_ID,
+    redirectUri: MUSIC_ORIGIN + '/auth/oidc/callback',
+    name: 'ACE Music Studio',
+    platform: 'music',
     actor
   });
 
@@ -519,7 +537,8 @@ async function handleAuthorize(req, res) {
   }
 
   const clientPlatform = trimString(client.platform).toLowerCase();
-  if (ALL_USER_PLATFORMS.includes(clientPlatform) && !hasPlatformAccess(user, clientPlatform)) {
+  if ((client.clientId === MUSIC_CLIENT_ID && !canUseMusic(user))
+      || (ALL_USER_PLATFORMS.includes(clientPlatform) && !hasPlatformAccess(user, clientPlatform))) {
     const target = trimString(client.name) || clientPlatform;
     return res.redirect(302, buildAuthorizeErrorRedirect(
       redirectUri,
@@ -692,6 +711,9 @@ async function handleToken(req, res) {
       throw new OIDCRequestError('invalid_grant', 'The authorization code subject no longer exists.');
     }
 
+    if (client.clientId === MUSIC_CLIENT_ID && !canUseMusic(user)) {
+      throw new OIDCRequestError('invalid_grant', 'ACE Music Studio access is disabled.');
+    }
     const tokenResponse = await issueTokens(req, client, authorizationCode, user);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Pragma', 'no-cache');
@@ -712,7 +734,7 @@ async function handleToken(req, res) {
   }
 }
 
-async function verifyIssuedAccessToken(req, tokenOverride = '') {
+async function verifyIssuedAccessToken(req, tokenOverride = '', { userInfo = false } = {}) {
   const authorizationHeader = trimString(tokenOverride || req.headers.authorization);
   if (!authorizationHeader.toLowerCase().startsWith('bearer ')) {
     throw new OIDCRequestError('invalid_token', 'Bearer access token is required.', 401);
@@ -736,22 +758,31 @@ async function verifyIssuedAccessToken(req, tokenOverride = '') {
     throw new OIDCRequestError('invalid_token', 'The provided token is not an access token.', 401);
   }
 
+  // A Studio token grants access to UserInfo only, never a HomeBrain API session.
+  if (decoded.aud === MUSIC_CLIENT_ID && !userInfo) {
+    throw new OIDCRequestError('invalid_token', 'This token is scoped to ACE Music Studio.', 401);
+  }
   return decoded;
 }
 
 async function handleUserInfo(req, res) {
   try {
-    const decoded = await verifyIssuedAccessToken(req);
+    const decoded = await verifyIssuedAccessToken(req, '', { userInfo: true });
     const user = await UserService.get(decoded.sub);
     if (!user) {
       throw new OIDCRequestError('invalid_token', 'The access token subject no longer exists.', 401);
     }
 
+    const music = decoded.aud === MUSIC_CLIENT_ID;
+    if (music && (!canUseMusic(user) || decoded.av !== (Number(user.authVersion) || 0))) {
+      throw new OIDCRequestError('invalid_token', 'ACE Music Studio access has expired.', 401);
+    }
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Pragma', 'no-cache');
     return res.status(200).json({
       ...buildStandardClaims(user),
-      role: user.role
+      role: user.role,
+      ...(music ? { music_access: true, is_read_only: Boolean(user.isReadOnly) } : {})
     });
   } catch (error) {
     if (error instanceof OIDCRequestError) {
@@ -766,6 +797,8 @@ async function handleUserInfo(req, res) {
 }
 
 module.exports = {
+  MUSIC_CLIENT_ID,
+  MUSIC_ORIGIN,
   DEFAULT_CLIENT_ID,
   DEFAULT_AUDIOBOOK_CLIENT_ID,
   DEFAULT_AGENTOPS_CLIENT_ID,

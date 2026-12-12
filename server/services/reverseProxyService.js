@@ -29,6 +29,16 @@ const DEFAULT_AXIOM_PUBLIC_UPSTREAM_PORT = Number(process.env.AXIOM_UPSTREAM_POR
 const DEFAULT_AUDIOBOOK_PUBLIC_UPSTREAM_PORT = Number(process.env.AUDIOBOOK_UPSTREAM_PORT || 8787);
 
 const ROUTE_PRESETS = Object.freeze({
+  music: Object.freeze({
+    platformKey: 'music',
+    displayName: 'ACE Music Studio',
+    upstreamProtocol: 'http',
+    upstreamHost: '',
+    upstreamPort: 23766,
+    healthCheckPath: '/api/health',
+    websocketSupport: false,
+    tlsMode: 'automatic'
+  }),
   homebrain: Object.freeze({
     platformKey: 'homebrain',
     displayName: 'HomeBrain',
@@ -318,7 +328,7 @@ function buildUpstreamUrl(route) {
   return `${route.upstreamProtocol}://${route.upstreamHost}:${route.upstreamPort}`;
 }
 
-function buildPresetSuggestions() {
+function buildPresetSuggestions({ includeManual = true } = {}) {
   const homebrainHostname = getDefaultPublicHostname();
   const wwwHostname = normalizeHostname(`www.${homebrainHostname}`);
   const axiomHostname = getDefaultAxiomHostname(homebrainHostname);
@@ -350,13 +360,16 @@ function buildPresetSuggestions() {
     });
   }
 
+  if (includeManual) {
+    suggestions.push({ id: 'ace-music', hostname: 'music.freestonefamily.com', ...ROUTE_PRESETS.music });
+  }
   return suggestions;
 }
 
 function buildBootstrapRouteSeeds() {
   const hasConfiguredPublicHostname = Boolean(getConfiguredPublicHostname());
 
-  return buildPresetSuggestions().map((route) => {
+  return buildPresetSuggestions({ includeManual: false }).map((route) => {
     if (route.platformKey === 'axiom') {
       return {
         ...route,

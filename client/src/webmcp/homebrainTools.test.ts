@@ -18,7 +18,7 @@ const user: User = {
   createdAt: NOW,
   lastLoginAt: NOW,
   isActive: true,
-  platforms: { homebrain: true, axiom: false }
+  platforms: { homebrain: true, axiom: false, music: false }
 }
 
 const light: DeviceRecord = {

@@ -601,7 +601,7 @@ test('admin reset route hardens the target account and purges production notific
   assert.equal(target.isActive, true);
   assert.equal(target.isReadOnly, true);
   assert.equal(target.isReviewSandbox, true);
-  assert.deepEqual(target.platforms.toObject ? target.platforms.toObject() : target.platforms, { homebrain: true, axiom: false });
+  assert.deepEqual(target.platforms.toObject ? target.platforms.toObject() : target.platforms, { homebrain: true, axiom: false, music: false });
   assert.equal(target.saveCount, 2);
   assert.deepEqual(deleted.sort(), [
     ['notifications', String(target._id)],
@@ -621,7 +621,7 @@ test('admin reset route hardens the target account and purges production notific
   assert.equal(target.isReviewSandbox, false);
   assert.equal(target.isActive, false);
   assert.equal(target.isReadOnly, true);
-  assert.deepEqual(target.platforms.toObject ? target.platforms.toObject() : target.platforms, { homebrain: false, axiom: false });
+  assert.deepEqual(target.platforms.toObject ? target.platforms.toObject() : target.platforms, { homebrain: false, axiom: false, music: false });
   assert.deepEqual(deleted.sort(), [
     ['notifications', String(target._id)],
     ['push', String(target._id)],

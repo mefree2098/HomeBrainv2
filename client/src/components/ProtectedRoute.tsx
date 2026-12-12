@@ -45,7 +45,7 @@ export function ProtectedRoute({
           </p>
           <p className="mt-2 text-sm text-muted-foreground">
             {currentUser?.defaultRedirectUrl
-              ? "Redirecting you to Axiom."
+              ? "Redirecting you to your authorized app."
               : "Ask an admin to enable the HomeBrain platform for this user."}
           </p>
         </div>

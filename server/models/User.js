@@ -19,6 +19,10 @@ const platformsSchema = new mongoose.Schema({
     type: Boolean,
     default: DEFAULT_USER_PLATFORMS.axiom,
   },
+  music: {
+    type: Boolean,
+    default: DEFAULT_USER_PLATFORMS.music,
+  },
 }, {
   _id: false,
 });

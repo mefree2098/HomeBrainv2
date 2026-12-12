@@ -84,6 +84,17 @@ const PRESET_DEFAULTS: Record<string, Partial<RouteFormState>> = {
     websocketSupport: true,
     tlsMode: "automatic"
   },
+  music: {
+    hostname: "music.freestonefamily.com",
+    platformKey: "music",
+    displayName: "ACE Music Studio",
+    upstreamProtocol: "http",
+    upstreamHost: "",
+    upstreamPort: "23766",
+    healthCheckPath: "/api/health",
+    websocketSupport: false,
+    tlsMode: "automatic"
+  },
   "alexa-broker": {
     platformKey: "alexa-broker",
     displayName: "Alexa Broker",
@@ -222,6 +233,7 @@ function RouteEditor({
                 <SelectContent>
                   <SelectItem value="homebrain">HomeBrain</SelectItem>
                   <SelectItem value="axiom">Axiom</SelectItem>
+                  <SelectItem value="music">ACE Music Studio</SelectItem>
                   <SelectItem value="alexa-broker">Alexa Broker</SelectItem>
                   <SelectItem value="custom">Custom</SelectItem>
                 </SelectContent>
@@ -794,6 +806,10 @@ export function ReverseProxyManagement() {
               <Button variant="outline" onClick={() => openCreateDialog("axiom")}>
                 <Network className="mr-2 h-4 w-4" />
                 Add Axiom Route
+              </Button>
+              <Button variant="outline" onClick={() => openCreateDialog("music")}>
+                <Network className="mr-2 h-4 w-4" />
+                Add Music Route
               </Button>
               <Button onClick={() => openCreateDialog()}>
                 <Globe2 className="mr-2 h-4 w-4" />

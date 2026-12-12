@@ -144,6 +144,11 @@ test('ensureBootstrapState seeds signing keys and the default Axiom client', asy
   const axiomClient = createdClients.find((client) => client.clientId === 'homebrain-axiom');
   const agentOpsClient = createdClients.find((client) => client.clientId === 'homebrain-agentops');
   const s2Client = createdClients.find((client) => client.clientId === 'homebrain-s2-voice-studio');
+  const music = createdClients.find((client) => client.clientId === 'homebrain-ace-music');
+  assert.deepEqual(music.redirectUris, ['https://music.freestonefamily.com/auth/oidc/callback']);
+  assert.equal(music.platform, 'music');
+  assert.equal(music.requirePkce, true);
+  assert.equal(music.tokenEndpointAuthMethod, 'none');
 
   assert.equal(saved, true);
   assert.deepEqual(result.settingsUpdated, ['signingKeys']);
@@ -347,7 +352,8 @@ test('handleAuthorize redirects an authenticated HomeBrain session back to the c
       return this;
     }
   };
-  OIDCClient.findOne = async () => client;
+  OIDCClient.findOne = async ({ clientId }) => clientId === client.clientId ? client : null;
+  t.mock.method(OIDCClient, 'create', async (payload) => payload);
 
   const user = {
     _id: '507f1f77bcf86cd799439011',
@@ -680,4 +686,40 @@ test('verifyIssuedAccessToken accepts HomeBrain-issued bearer access tokens', as
   assert.equal(decoded.sub, '507f1f77bcf86cd799439011');
   assert.equal(decoded.email, 'admin@example.com');
   assert.equal(decoded.role, 'admin');
+});
+
+test('Studio requires an explicit active grant and respects revocation and token scope', async (t) => {
+  const origin = 'https://example.com';
+  const oldUrl = process.env.HOMEBRAIN_PUBLIC_BASE_URL;
+  t.after(() => restoreEnv('HOMEBRAIN_PUBLIC_BASE_URL', oldUrl));
+  process.env.HOMEBRAIN_PUBLIC_BASE_URL = origin;
+  const keys = generateProviderKeys();
+  t.mock.method(OIDCProviderSettings, 'getSettings', async () => keys);
+  const user = {
+    _id: '507f1f77bcf86cd799439012', email: 'artist@example.com', role: 'admin',
+    isActive: true, isReadOnly: true, authVersion: 3, platforms: { homebrain: true }
+  };
+  t.mock.method(UserService, 'get', async () => user);
+  const token = jwt.sign({ sub: user._id, token_use: 'access', av: 3 }, keys.signingPrivateKeyPem,
+    { algorithm: 'RS256', issuer: origin, audience: 'homebrain-ace-music', expiresIn: 3600 });
+  const req = { headers: { authorization: 'Bearer ' + token } };
+  async function info() {
+    const res = createMockResponse();
+    await oidcService.handleUserInfo(req, res);
+    return res;
+  }
+  assert.equal((await info()).statusCode, 401);
+  user.platforms.music = true;
+  const allowed = await info();
+  assert.equal(allowed.body.music_access, true);
+  assert.equal(allowed.body.is_read_only, true);
+  await assert.rejects(oidcService.verifyIssuedAccessToken(req), { status: 401 });
+  user.isReviewSandbox = true;
+  assert.equal((await info()).statusCode, 401);
+  user.isReviewSandbox = false;
+  user.isActive = false;
+  assert.equal((await info()).statusCode, 401);
+  user.isActive = true;
+  user.authVersion++;
+  assert.equal((await info()).statusCode, 401);
 });

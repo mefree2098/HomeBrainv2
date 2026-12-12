@@ -1,23 +1,27 @@
 const USER_PLATFORMS = Object.freeze({
   HOMEBRAIN: 'homebrain',
-  AXIOM: 'axiom'
+  AXIOM: 'axiom',
+  MUSIC: 'music'
 });
 
 const ALL_USER_PLATFORMS = Object.freeze([
   USER_PLATFORMS.HOMEBRAIN,
-  USER_PLATFORMS.AXIOM
+  USER_PLATFORMS.AXIOM,
+  USER_PLATFORMS.MUSIC
 ]);
 
 const DEFAULT_USER_PLATFORMS = Object.freeze({
   [USER_PLATFORMS.HOMEBRAIN]: true,
-  [USER_PLATFORMS.AXIOM]: false
+  [USER_PLATFORMS.AXIOM]: false,
+  [USER_PLATFORMS.MUSIC]: false
 });
 
 function normalizeUserPlatforms(value, options = {}) {
   const defaults = options.includeDefaults === false
     ? {
         [USER_PLATFORMS.HOMEBRAIN]: false,
-        [USER_PLATFORMS.AXIOM]: false
+        [USER_PLATFORMS.AXIOM]: false,
+        [USER_PLATFORMS.MUSIC]: false
       }
     : DEFAULT_USER_PLATFORMS;
 
@@ -36,7 +40,8 @@ function normalizeUserPlatforms(value, options = {}) {
       : Boolean(source[USER_PLATFORMS.HOMEBRAIN]),
     [USER_PLATFORMS.AXIOM]: source[USER_PLATFORMS.AXIOM] === undefined
       ? defaults[USER_PLATFORMS.AXIOM]
-      : Boolean(source[USER_PLATFORMS.AXIOM])
+      : Boolean(source[USER_PLATFORMS.AXIOM]),
+    [USER_PLATFORMS.MUSIC]: source[USER_PLATFORMS.MUSIC] === true
   };
 }
 
@@ -65,9 +70,9 @@ function buildPlatformAccessQuery(platform) {
     };
   }
 
-  if (platform === USER_PLATFORMS.AXIOM) {
+  if (platform === USER_PLATFORMS.AXIOM || platform === USER_PLATFORMS.MUSIC) {
     return {
-      [`platforms.${USER_PLATFORMS.AXIOM}`]: true
+      [`platforms.${platform}`]: true
     };
   }
 

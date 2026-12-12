@@ -307,6 +307,15 @@ test('validateRoute treats an unreachable upstream as an operational warning', a
   );
 });
 
+test('ACE Music Studio needs an explicit Mac host and uses the Studio health check', async () => {
+  const service = require('../services/reverseProxyService');
+  const music = (await service.getRoutePresets()).find((preset) => preset.platformKey === 'music');
+  assert.equal(music.hostname, 'music.freestonefamily.com');
+  assert.equal(music.upstreamHost, '');
+  assert.equal(music.upstreamPort, 23766);
+  assert.equal(music.healthCheckPath, '/api/health');
+});
+
 test('getRoutePresets defaults Axiom to the public gateway health endpoint', async (t) => {
   const servicePath = require.resolve('../services/reverseProxyService');
   const originalAxiomUpstreamHost = process.env.AXIOM_UPSTREAM_HOST;

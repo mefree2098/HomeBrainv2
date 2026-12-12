@@ -1,5 +1,5 @@
 export type UserRole = "admin" | "user"
-export type UserPlatform = "homebrain" | "axiom"
+export type UserPlatform = "homebrain" | "axiom" | "music"
 export type UserPlatforms = Record<UserPlatform, boolean>
 export type WatchSection = "security" | "lights" | "power" | "weather"
 export type WatchPreferences = {
@@ -10,17 +10,19 @@ export type WatchPreferences = {
 }
 
 export const USER_ROLES = ["admin", "user"] as const
-export const USER_PLATFORMS = ["homebrain", "axiom"] as const
+export const USER_PLATFORMS = ["homebrain", "axiom", "music"] as const
 export const DEFAULT_USER_PLATFORMS: UserPlatforms = {
   homebrain: true,
-  axiom: false
+  axiom: false,
+  music: false
 }
 
 export const isAdminRole = (role: string | null | undefined): role is "admin" => role === "admin"
 
 export const normalizeUserPlatforms = (value?: Partial<UserPlatforms> | null): UserPlatforms => ({
   homebrain: value?.homebrain ?? DEFAULT_USER_PLATFORMS.homebrain,
-  axiom: value?.axiom ?? DEFAULT_USER_PLATFORMS.axiom
+  axiom: value?.axiom ?? DEFAULT_USER_PLATFORMS.axiom,
+  music: value?.music === true
 })
 
 export const hasPlatformAccess = (
