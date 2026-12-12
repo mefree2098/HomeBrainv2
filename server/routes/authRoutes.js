@@ -132,10 +132,14 @@ function buildAuthenticatedUserPayload(user, req, tokens = {}) {
     ? user.toJSON()
     : (typeof user?.toObject === 'function' ? user.toObject() : { ...user });
 
-  const defaultRedirectUrl = !hasPlatformAccess(serializedUser, USER_PLATFORMS.HOMEBRAIN)
-    && hasPlatformAccess(serializedUser, USER_PLATFORMS.AXIOM)
-    ? getAxiomPublicOrigin(req)
-    : null;
+  let defaultRedirectUrl = null;
+  if (!hasPlatformAccess(serializedUser, USER_PLATFORMS.HOMEBRAIN)) {
+    if (hasPlatformAccess(serializedUser, USER_PLATFORMS.AXIOM)) {
+      defaultRedirectUrl = getAxiomPublicOrigin(req);
+    } else if (hasPlatformAccess(serializedUser, USER_PLATFORMS.MUSIC)) {
+      defaultRedirectUrl = oidcService.MUSIC_ORIGIN;
+    }
+  }
 
   return {
     ...serializedUser,

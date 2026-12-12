@@ -121,7 +121,8 @@ export function Users() {
         user.email || "",
         user.role || "",
         normalizeUserPlatforms(user.platforms).homebrain ? "homebrain" : "",
-        normalizeUserPlatforms(user.platforms).axiom ? "axiom" : ""
+        normalizeUserPlatforms(user.platforms).axiom ? "axiom" : "",
+        normalizeUserPlatforms(user.platforms).music ? "ace music studio" : ""
       ].some((value) => value.toLowerCase().includes(query));
     });
   }, [searchQuery, users]);
@@ -458,7 +459,8 @@ export function Users() {
                         {platforms.axiom ? (
                           <Badge variant="secondary">Axiom</Badge>
                         ) : null}
-                        {!platforms.homebrain && !platforms.axiom ? (
+                        {platforms.music ? <Badge variant="secondary">ACE Music Studio</Badge> : null}
+                        {!platforms.homebrain && !platforms.axiom && !platforms.music ? (
                           <Badge variant="outline">No Platforms</Badge>
                         ) : null}
                       </div>
@@ -614,6 +616,21 @@ export function Users() {
                   <div className="text-sm font-medium text-foreground">Axiom</div>
                   <p className="text-xs text-muted-foreground">
                     Required for Axiom sign-in through HomeBrain SSO.
+                  </p>
+                </div>
+              </label>
+              <label htmlFor="platform-music" className="flex items-start gap-3 rounded-[1rem] border border-border/70 px-4 py-3">
+                <Checkbox
+                  id="platform-music"
+                  checked={formState.platforms.music}
+                  onCheckedChange={(checked) => updateForm("platforms", {
+                    ...formState.platforms, music: Boolean(checked)
+                  })}
+                />
+                <div className="space-y-1">
+                  <div className="text-sm font-medium text-foreground">ACE Music Studio</div>
+                  <p className="text-xs text-muted-foreground">
+                    Sign in at music.freestonefamily.com to create music and listen to shared songs.
                   </p>
                 </div>
               </label>

@@ -22,6 +22,7 @@ test('user serialization removes password and stored refresh token', () => {
   assert.equal(serialized.refreshToken, undefined);
   assert.deepEqual(serialized.platforms, {
     homebrain: true,
-    axiom: true
+    axiom: true,
+    music: false
   });
 });
