@@ -349,6 +349,11 @@ class HomeBrainClient:
             await asyncio.gather(*tasks, return_exceptions=True)
             self._message_tasks.clear()
 
+    def _admit_robot_command(self, message: dict[str, Any], *, stop: bool = False) -> None:
+        """Stamp arrival before scheduling so stop preempts queued commands from any source."""
+        message["_homebrainArrivalEpoch"] = self.controller.admit_arrival(stop=stop)
+        message["_homebrainMotionToken"] = self.controller.admit_motion_arrival(stop=stop)
+
     async def _dispatch_responsive(self, message: dict[str, Any]) -> None:
         message = dict(message)
         action = message.get("action")
@@ -403,10 +408,7 @@ class HomeBrainClient:
                 return
             raise ProtocolError("too many robot operations are already in progress")
         if message["type"] in {"robot_command", "reachy_command"}:
-            message["_homebrainArrivalEpoch"] = self.controller.admit_arrival(stop=is_stop)
-            motion_token = self.controller.admit_motion_arrival(stop=is_stop)
-            if motion_token is not None:
-                message["_homebrainMotionToken"] = motion_token
+            self._admit_robot_command(message, stop=is_stop)
             if is_stop:
                 invalidate = getattr(self.tts, "invalidate", None)
                 if callable(invalidate):
@@ -814,7 +816,7 @@ class HomeBrainClient:
                     or not self._privacy["microphoneEnabled"]
                 ):
                     return False
-                if self._audio_recording_active:
+                if self._audio_recording_active and not force:
                     return True
                 start = getattr(media, "start_recording", None)
                 if not callable(start):
@@ -1139,6 +1141,7 @@ class HomeBrainClient:
             while not stop_event.is_set() and not self._closed:
                 microphone_enabled = (
                     self.authenticated.is_set()
+                    and self.controller.active_motion != "sleep"
                     and self._privacy_fault is None
                     and not self._privacy_transition
                     and self._privacy["microphoneEnabled"]
@@ -1195,6 +1198,9 @@ class HomeBrainClient:
         self._pre_roll.clear()
 
     async def _on_pcm(self, pcm: bytes) -> None:
+        if self.controller.sleeping:
+            self._pre_roll.clear()
+            return
         self._pre_roll.append(pcm)
         if self._audio_session is not None:
             await self._send_audio_chunk(pcm)
@@ -1218,6 +1224,8 @@ class HomeBrainClient:
     ) -> None:
         if self._privacy_fault is not None or self._privacy_transition:
             LOGGER.warning("Dropped TTS while Reachy privacy state is unconfirmed")
+            return
+        if self.controller.sleeping or self.controller.active_motion == "sleep":
             return
         voice_id = voice if isinstance(voice, str) else "default"
         generation_getter = getattr(self.tts, "generation", None)
@@ -1311,18 +1319,36 @@ class HomeBrainClient:
                 except Exception:
                     self.stats["errors"] += 1
                     LOGGER.warning("Reachy presence stop failed; continuing physical motion stop")
+        result = await self._execute_robot_command(message, normalized_action)
+        await self._report_robot_command(result)
+
+    async def _execute_robot_command(self, message: dict[str, Any], action: str) -> dict[str, Any]:
+        generation = self._audio_recording_generation
         result = await asyncio.to_thread(self.controller.execute_message, message)
+        # The SDK's stop_playing() shuts down the shared microphone pipeline.
+        # Reopen it only through the same permission checks used by the audio loop.
+        if action in {"sleep", "stop"} and self._audio_recording_active and not result.get("duplicate"):
+            try:
+                await self._set_audio_recording(True, force=True, generation=generation)
+            except (OSError, RuntimeError):
+                LOGGER.warning("Microphone restart failed after %s. The audio loop will retry.", action)
+        return result
+
+    async def _report_robot_command(self, result: dict[str, Any], *, local: bool = False) -> None:
         self.stats["robotCommands"] += 1
         self._last_interaction = utc_timestamp()
         if not result.get("success"):
             self.stats["robotCommandErrors"] += 1
-        await self._send(result)
+        if not local:
+            await self._send(result)
         result_action = result.get("action")
         if result_action == "stop" or result.get("status") == "cancelled":
             await self.emit_event("motion_stopped", result)
         elif result_action in self.controller.MOTION_ACTIONS:
             event = "motion_completed" if result.get("success") else "motion_failed"
             await self.emit_event(event, result)
+        if result_action in {"sleep", "wake"}:
+            await self.send_status(reason=result_action)
 
     async def _handle_app_management(self, message: dict[str, Any]) -> None:
         """Prepare for an external managed-app update; never modify code in-place."""

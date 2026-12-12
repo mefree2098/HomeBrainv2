@@ -31,6 +31,7 @@ class TrackingCoordinator:
         self.robot = robot
         self._lock = threading.RLock()
         self._camera_enabled = False
+        self._paused = False
         self._owners: dict[str, float] = {}
         self._applied_weight: float | None = None
         self._conversation_motion = False
@@ -38,7 +39,18 @@ class TrackingCoordinator:
     @property
     def active(self) -> bool:
         with self._lock:
-            return bool(self._owners) and self._camera_enabled
+            return bool(self._owners) and self._camera_enabled and not self._paused
+
+    @property
+    def paused(self) -> bool:
+        with self._lock:
+            return self._paused
+
+    def set_paused(self, paused: bool) -> None:
+        """Suspend tracking while retaining requests and respecting camera privacy."""
+        with self._lock:
+            self._paused = paused
+            self._reconcile()
 
     def configure_camera(self, enabled: bool) -> None:
         with self._lock:
@@ -85,7 +97,7 @@ class TrackingCoordinator:
             self._applied_weight = None
 
     def _reconcile(self) -> None:
-        desired = max(self._owners.values()) if self._camera_enabled and self._owners else None
+        desired = max(self._owners.values()) if self.active else None
         if desired is None:
             if self._applied_weight is not None:
                 stop = getattr(self.robot, "stop_head_tracking", None)
@@ -296,7 +308,7 @@ class PresenceMonitor:
             self._candidate = None
 
     def poll(self) -> dict[str, Any] | None:
-        if not self.enabled:
+        if not self.enabled or self.tracking.paused:
             return None
         getter = getattr(self.robot, "get_tracked_face", None)
         if not callable(getter):

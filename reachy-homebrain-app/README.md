@@ -32,6 +32,18 @@ HomeBrain. It does not expose an additional web server.
 - Immutable source-only companion updates with content-addressed releases, one-shot boot,
   correlated confirmation, automatic fallback, and durable last-known-good state.
 
+## Sleep and wake
+
+In the conversation app, say “Hey Anna, go to sleep” or “Hey Henry, go to sleep.”
+Reachy plays its native sleep animation, snores for two seconds, and pauses face
+tracking, idle movement, and conversation. While asleep, the companion checks audio
+locally for a configured name followed by “wake up.” The name alone leaves Reachy asleep.
+
+Say “Hey Anna, wake up” or “Hey Henry, wake up” to run the wake animation and hear
+the selected voice. Tracking and idle motion resume according to the current settings.
+Voice wake requires microphone and wake-word access. The **Wake** button on the
+HomeBrain Reachy Mini page also works with the microphone off.
+
 ## Security and privacy defaults
 
 Configuration is stored at `~/.config/homebrain-reachy/config.json`. The directory is mode

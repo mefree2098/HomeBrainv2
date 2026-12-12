@@ -10,8 +10,51 @@ from reachy_homebrain.conversation.wake import (
     PCM_BYTES_PER_SECOND,
     WakeCheck,
     WakeVerifier,
+    spoken_sleep_command,
     spoken_stop_command,
 )
+
+
+def test_only_explicit_sleep_requests_are_commands():
+    assert spoken_sleep_command("Go to sleep!")
+    assert spoken_sleep_command("Could you please go to sleep?")
+    assert not spoken_sleep_command("Don't go to sleep.")
+    assert not spoken_sleep_command("When should I go to sleep?")
+    assert not spoken_sleep_command("Go to sleep and turn off the lights.")
+
+
+@pytest.mark.parametrize(
+    ("heard", "expected"),
+    [
+        ("hey anna wake up", "Hey Anna"),
+        ("hey henry please wake up", "Hey Henry"),
+        ("hey anna", None),
+        ("wake up", None),
+        ("hey hannah wake up", None),
+        ("hey anna don't wake up", None),
+        ("hey henry wake up the kids", None),
+        ("hey henry what's up", None),
+        ("hey henry turn on the lights", None),
+    ],
+)
+def test_asleep_requires_full_configured_command_after_pause(heard, expected):
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    verifier.history = PcmRingBuffer(PCM_BYTES_PER_SECOND)
+    verifier.recent_levels = deque(maxlen=32)
+    verifier.reset()
+    detector = SimpleNamespace(
+        process_pcm=lambda _pcm: [], health=lambda: {"models": ["Hey Anna", "Hey Henry"]},
+    )
+    words = [{"word": word, "conf": 0.96} for word in heard.split()]
+    verifier._recognize = lambda _pcm, _grammar: words
+    speech = b"\x00\x20" * 5000
+    assert verifier.process_sleep(speech, detector) is None
+    assert verifier.process_sleep(bytes(PCM_BYTES_PER_SECOND // 2), detector) is None
+    assert verifier.process_sleep(bytes(PCM_BYTES_PER_SECOND // 2), detector) == expected
+    assert not len(verifier.sleep_audio)
+    assert verifier.confirm_wake_up(("Hey Joan",), speech) is None
+    words[-1]["conf"] = 0.3
+    assert verifier.confirm_wake_up(("Hey Anna", "Hey Henry"), speech) is None
 
 
 @pytest.mark.parametrize(

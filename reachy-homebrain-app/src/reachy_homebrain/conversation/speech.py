@@ -18,7 +18,7 @@ from reachy_homebrain.config import HomeBrainConfig, SecureConfigStore
 
 from .household import HOUSEHOLD_REQUEST
 from .requests import ask_local
-from .wake import spoken_stop_command
+from .wake import spoken_sleep_command, spoken_stop_command
 
 LOGGER = logging.getLogger(__name__)
 CONFIG_PATH = Path.home() / ".config" / "homebrain-reachy" / "config.json"
@@ -225,6 +225,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.is_follow_up = False
         self.receiving_command = False
         self.stop_requested = False
+        self.sleep_requested = False
         self.household_active = False
         self.household_enabled = lambda: False
         self.household_turn = None
@@ -255,6 +256,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.is_follow_up = follow_up
         self.receiving_command = False
         self.stop_requested = False
+        self.sleep_requested = False
         self.replied_locally = False
         self.deps.homebrain_transcript = None
         self.playback_texts.clear()
@@ -267,12 +269,19 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.direct_request = False
         self.receiving_command = False
         self.stop_requested = False
+        self.sleep_requested = False
         self.deps.homebrain_transcript = None
         self._in_flight_tool_calls.clear()
         self._tool_batch_needs_response = False
         self._cancel_reply()
         if self.research_ack is not None:
             self.research_ack.cancel()
+
+    def greet_after_wake(self, wake_word: str) -> None:
+        self.begin_turn(wake_word)
+        self.command_ready = self.direct_request = True
+        greeting = "At your service." if wake_word.casefold() == "hey henry" else "I'm awake! What's up?"
+        super()._speak_reply(greeting)
 
     def _start_research_ack(self) -> None:
         if self.command_ready and self.reply_wake_word is not None and self.research_ack is None:
@@ -305,8 +314,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         await super().shutdown()
 
     def _get_session_config(self, tool_specs):
-        # The managed HomeBrain app stays awake. The stock app retains its
-        # ordinary tools and sleep behavior when launched on its own.
+        # Only the companion's explicit commands may put the robot to sleep or wake it.
         return super()._get_session_config([tool for tool in tool_specs if tool["name"] == "homebrain"])
 
     async def _send_startup_greeting_prompt(self) -> None:
@@ -331,6 +339,9 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
                 self.stop_requested = True
                 return
             self.command_ready = True
+            if spoken_sleep_command(normalized):
+                self.sleep_requested = self.direct_request = True
+                return
             if HOUSEHOLD_REQUEST.match(normalized) and self.household_turn is not None:
                 self.direct_request = True
                 self.household_active = True

@@ -177,6 +177,7 @@ class RobotController:
         self.active_motion: str | None = None
         self.default_emotion = "neutral"
         self.idle_motion_enabled = False
+        self._idle_requested = False
         self.vision_mode = "off"
         self._applied_volumes: dict[str, int] = {}
 
@@ -194,15 +195,12 @@ class RobotController:
                 self._applied_volumes[kind] = volume
             applied[field] = volume
         idle = settings.get("idleMotionEnabled")
-        if isinstance(idle, bool) and idle != self.idle_motion_enabled:
+        if isinstance(idle, bool):
             with self._cancel_lock:
-                if not idle:
-                    self._clear_conversation_head()
-                method = getattr(self.robot, "enable_wobbling" if idle else "disable_wobbling", None)
-                if callable(method):
-                    method()
-                self.idle_motion_enabled = idle
-            applied["idleMotionEnabled"] = idle
+                if idle != self._idle_requested:
+                    applied["idleMotionEnabled"] = idle
+                self._idle_requested = idle
+                self._apply_idle_motion()
         emotion = settings.get("defaultEmotion")
         if isinstance(emotion, str) and emotion.strip().lower() in self.EMOTIONS:
             self.default_emotion = emotion.strip().lower()
@@ -212,6 +210,17 @@ class RobotController:
             self.vision_mode = vision_mode
             applied["visionMode"] = vision_mode
         return applied
+
+    def _apply_idle_motion(self) -> None:
+        enabled = self._idle_requested and not self.tracking.paused
+        if enabled == self.idle_motion_enabled:
+            return
+        if not enabled:
+            self._clear_conversation_head()
+        method = getattr(self.robot, "enable_wobbling" if enabled else "disable_wobbling", None)
+        if callable(method):
+            method()
+        self.idle_motion_enabled = enabled
 
     def configure_privacy(
         self,
@@ -454,6 +463,8 @@ class RobotController:
             "set_microphone_volume": self._set_microphone_volume,
         }
         is_motion = command.action in self.MOTION_ACTIONS
+        if self.sleeping and is_motion and command.action not in {"wake", "sleep", "set_motor_mode"}:
+            return self._failure(command, "rejected", "wake the robot before moving it")
         if is_motion:
             with self._cancel_lock:
                 self._motion_revision += 1
@@ -653,7 +664,7 @@ class RobotController:
             raise MotionError("physical motion cancellation could not be confirmed") from motion_error
         return {"stopped": True, "motion": motion_result}
 
-    def _stop_local_outputs(self) -> None:
+    def _stop_local_outputs(self, *, pause: bool = False) -> None:
         """Stop SDK-uploaded moves and audio without invalidating daemon admission."""
 
         with self._cancel_lock:
@@ -679,36 +690,52 @@ class RobotController:
                     clear()
                 except Exception as exc:
                     errors.append(exc)
-        disable_wobbling = getattr(self.robot, "disable_wobbling", None)
-        if callable(disable_wobbling):
+        with self._cancel_lock:
+            if not pause:
+                self._idle_requested = False
             try:
-                disable_wobbling()
+                if pause:
+                    self.tracking.set_paused(True)
+                else:
+                    self.tracking.stop_all()
+                self.face_tracking = False
+            except Exception as exc:
+                errors.append(exc)
+            try:
+                disable_wobbling = getattr(self.robot, "disable_wobbling", None)
+                if callable(disable_wobbling):
+                    disable_wobbling()
                 self.idle_motion_enabled = False
             except Exception as exc:
                 errors.append(exc)
-        try:
-            self.tracking.stop_all()
-            self.face_tracking = False
-        except Exception as exc:
-            errors.append(exc)
         if errors:
             raise MotionError("local playback or autonomous wobbling could not be stopped") from errors[0]
 
     def _sleep(self, parameters: Mapping[str, Any]) -> dict[str, Any]:
         if self.motion is None:
             raise RobotCommandError("cancellable sleep is unavailable")
+        if self.sleeping:
+            return {"sleeping": True, "alreadySleeping": True}
         motion_token = self._current_motion_token()
-        if motion_token is None:
-            # Direct fail-safe calls can overlap a daemon task, so cancel it first
-            # and then stamp the new sleep admission. Protocol commands already
-            # hold the controller lock and retain their arrival-time token.
-            self._stop(parameters)
-            motion_token = self.motion.admit()
-        else:
-            self._stop_local_outputs()
-        self.motion.sleep(token=motion_token)
+        try:
+            if motion_token is None:
+                # A direct fail-safe call can overlap a daemon task. Cancel it first.
+                self._stop(parameters)
+                motion_token = self.motion.admit()
+            else:
+                self._stop_local_outputs(pause=True)
+            self.motion.sleep(token=motion_token)
+        except Exception:
+            self._resume_autonomy()
+            raise
         self.sleeping = True
         return {"sleeping": True}
+
+    def _resume_autonomy(self) -> None:
+        with self._cancel_lock:
+            self.tracking.set_paused(False)
+            self.face_tracking = self.tracking.active
+            self._apply_idle_motion()
 
     def _wake(self, _parameters: Mapping[str, Any]) -> dict[str, Any]:
         enable = getattr(self.robot, "enable_motors", None)
@@ -719,6 +746,7 @@ class RobotController:
             raise RobotCommandError("cancellable wake is unavailable")
         self.motion.wake(token=self._current_motion_token())
         self.sleeping = False
+        self._resume_autonomy()
         return {"sleeping": False, "motorMode": self.motor_mode}
 
     def _neutral(self, parameters: Mapping[str, Any]) -> dict[str, Any]:
@@ -951,7 +979,7 @@ class RobotController:
         except PerceptionError as exc:
             raise RobotCommandError(str(exc)) from exc
         self.face_tracking = self.tracking.active
-        return {"faceTracking": True, "weight": weight}
+        return {"faceTracking": self.face_tracking, "weight": weight}
 
     def _stop_face_tracking(self, _parameters: Mapping[str, Any]) -> dict[str, Any]:
         self.tracking.release("explicit")
@@ -1009,7 +1037,7 @@ class RobotController:
         try:
             if policy == "sleep":
                 self._sleep({})
-            elif policy == "neutral" and self.motor_mode != "disabled":
+            elif policy == "neutral" and not self.sleeping and self.motor_mode != "disabled":
                 self._stop({})
                 self._neutral({"durationS": 1.0})
             else:

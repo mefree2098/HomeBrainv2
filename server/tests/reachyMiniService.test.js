@@ -7,11 +7,21 @@ const reachySnapshotService = require('../services/reachySnapshotService');
 
 const {
   ReachyMiniService,
+  normalizeRobotState,
   normalizeSafeSettings,
   normalizeSemanticCommand
 } = require('../services/reachyMiniService');
 
 const DEVICE_ID = '507f1f77bcf86cd799439011';
+
+test('sleep telemetry distinguishes current movement from the saved idle preference', () => {
+  const sleeping = normalizeRobotState({ sleeping: true, faceTracking: false, idleMotionEnabled: false });
+  assert.equal(sleeping.awake, false);
+  assert.equal(sleeping.faceTracking, false);
+  assert.equal(sleeping.idleMotionEnabled, false);
+  assert.equal(normalizeRobotState({ sleeping: false, idleMotionEnabled: true }).idleMotionEnabled, true);
+  assert.equal(normalizeRobotState({ idleMotionEnabled: 'true' }).idleMotionEnabled, undefined);
+});
 
 function tick() {
   return new Promise((resolve) => setImmediate(resolve));

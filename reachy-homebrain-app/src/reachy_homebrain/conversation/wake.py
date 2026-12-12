@@ -19,6 +19,7 @@ PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
 PRE_ROLL_BYTES = int(1.8 * PCM_BYTES_PER_SECOND)
 TAIL_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
 SILENCE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
+WAKE_UP_PAUSE_BYTES = int(0.85 * PCM_BYTES_PER_SECOND)
 MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
@@ -62,6 +63,12 @@ STOP_GRAMMAR = (
 def spoken_stop_command(text: str) -> bool:
     phrase = " ".join(text.casefold().translate(str.maketrans(",.!?", "    ")).split())
     return STOP_COMMAND.fullmatch(phrase) is not None
+
+
+def spoken_sleep_command(text: str) -> bool:
+    phrase = " ".join(text.casefold().translate(str.maketrans(",.!?", "    ")).split())
+    command = r"(?:(?:can|could|would) you )?(?:please )?go to sleep(?: please)?"
+    return re.fullmatch(command, phrase) is not None
 
 
 def matches_playback(words: list[str], replies: tuple[str, ...]) -> bool:
@@ -121,6 +128,7 @@ class WakeVerifier:
 
     def reset(self) -> None:
         self.history.clear()
+        self.sleep_audio = PcmRingBuffer(4 * PCM_BYTES_PER_SECOND)
         self.tail_bytes_left = 0
         self.voiced_bytes = 0
         self.silence_bytes = 0
@@ -206,6 +214,38 @@ class WakeVerifier:
             phrase for phrase in detector.health().get("models", ())
             if phrase.lower().startswith("hey ") and phrase[4:].strip()
         )
+
+    def process_sleep(self, pcm: bytes, detector: WakeWordRuntime) -> str | None:
+        """Decode one complete, named wake command locally, with room for a pause after the name."""
+        detector.process_pcm(pcm)
+        self.sleep_audio.append(pcm)
+        if not self._voice_window_complete(pcm) or self.silence_bytes < WAKE_UP_PAUSE_BYTES:
+            return None
+        audio = self.sleep_audio.snapshot()
+        complete = self.segment_bytes <= len(audio)
+        self.reset()
+        phrases = self.configured_phrases(detector)
+        if not complete or not phrases:
+            return None
+        return self.confirm_wake_up(phrases, audio)
+
+    def confirm_wake_up(self, phrases: tuple[str, ...], audio: bytes) -> str | None:
+        commands = {
+            f"{phrase.casefold()} {suffix}": phrase
+            for phrase in phrases
+            for suffix in ("wake up", "please wake up", "wake up please")
+        }
+        # Include competing decodes so a similar name, negation, or longer
+        # command cannot be forced into the only words the decoder knows.
+        grammar = [
+            "[unk]", *SIMILAR_PHRASES, "wake up", "please wake up", "wake up please",
+            "don't wake up", "do not wake up", "wake up the kids", "what's up", "get up",
+            "go to sleep", "turn on the lights", *commands,
+        ]
+        words = self._recognize(audio, grammar)
+        if any(word["conf"] < MIN_WORD_CONFIDENCE for word in words):
+            return None
+        return commands.get(" ".join(word["word"] for word in words))
 
     def interruption_candidate(
         self, pcm: bytes, threshold: float, *, allow_candidate: bool = True,

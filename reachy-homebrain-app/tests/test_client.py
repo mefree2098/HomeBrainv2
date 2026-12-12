@@ -66,6 +66,26 @@ def make_client(config, robot: FakeRobot, **kwargs):
     return client, websocket
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_sleep_rearms_only_permitted_audio_and_reports_both_poses(config, robot, enabled):
+    client, websocket = make_client(config, robot)
+    client.authenticated.set()
+    client._privacy["microphoneEnabled"] = enabled
+    await client._set_audio_recording(True, generation=client._audio_recording_generation)
+    robot.media.calls.clear()
+    await client.handle_message({"type": "robot_command", "commandId": "bed", "action": "sleep"})
+    assert robot.media.calls == [("stop_playing", None)] + ([("start_recording", None)] if enabled else [])
+    await client._play_tts("unrelated", None, "announcement")
+    assert not client.tts.calls
+    await client.handle_message({"type": "robot_command", "commandId": "rise", "action": "wake"})
+    states = [
+        msg["settings"]["reachy"]["state"]["sleeping"]
+        for msg in websocket.sent if msg["type"] == "status_update"
+    ]
+    assert states == [True, False]
+    assert ("wake_up", None) in robot.calls
+
+
 @pytest.mark.asyncio
 async def test_auth_success_reports_status_without_promoting_pending_release(config, robot) -> None:
     wake = FakeWakeRuntime()
