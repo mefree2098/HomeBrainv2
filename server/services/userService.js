@@ -162,6 +162,7 @@ class UserService {
     role = ROLES.USER,
     isActive = true,
     isReadOnly = false,
+    musicAdmin = false,
     platforms = DEFAULT_USER_PLATFORMS
   }) {
     if (!email) throw new Error('Email is required');
@@ -173,6 +174,7 @@ class UserService {
     }
 
     ensureAllowedRole(role);
+    if (typeof musicAdmin !== 'boolean') throw new Error('musicAdmin must be a boolean');
 
     const existingUser = await UserService.getByEmail(normalizedEmail);
     if (existingUser) throw new Error('User with this email already exists');
@@ -187,6 +189,7 @@ class UserService {
         role,
         isActive: typeof isActive === 'boolean' ? isActive : true,
         isReadOnly: typeof isReadOnly === 'boolean' ? isReadOnly : false,
+        musicAdmin,
         platforms: normalizeUserPlatforms(platforms),
       });
 
@@ -244,6 +247,11 @@ class UserService {
 
     if (Object.prototype.hasOwnProperty.call(data, 'isReadOnly') && typeof data.isReadOnly !== 'boolean') {
       throw new Error('isReadOnly must be a boolean');
+    }
+
+    if (Object.prototype.hasOwnProperty.call(data, 'musicAdmin')) {
+      if (typeof data.musicAdmin !== 'boolean') throw new Error('musicAdmin must be a boolean');
+      updates.musicAdmin = data.musicAdmin;
     }
 
     const nextRole = Object.prototype.hasOwnProperty.call(data, 'role') ? data.role : user.role;

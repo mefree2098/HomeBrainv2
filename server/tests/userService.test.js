@@ -92,3 +92,21 @@ test('updateUserDetails blocks removing HomeBrain access from the last active Ho
 
   assert.equal(saveCalled, false);
 });
+
+test('musicAdmin is opt-in and cleared when Studio access is removed', async (t) => {
+  const user = new User({
+    email: 'creator@example.com',
+    password: await generatePasswordHash('ValidPass123!'),
+    platforms: { homebrain: false, axiom: true, music: true }
+  });
+  t.mock.method(UserService, 'get', async () => user);
+  t.mock.method(user, 'save', async () => user.validate());
+  assert.equal(user.musicAdmin, false);
+  await assert.rejects(UserService.updateUserDetails(user.id, { musicAdmin: 'true' }), /boolean/);
+  await UserService.updateUserDetails(user.id, { musicAdmin: true });
+  assert.equal(user.toJSON().musicAdmin, true);
+  assert.equal(user.role, 'user');
+  assert.deepEqual(user.toJSON().platforms, { homebrain: false, axiom: true, music: true });
+  await UserService.updateUserDetails(user.id, { platforms: { homebrain: false, axiom: true, music: false } });
+  assert.equal(user.musicAdmin, false);
+});

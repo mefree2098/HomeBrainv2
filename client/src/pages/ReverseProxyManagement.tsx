@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import music from "../../../shared/config/music.json";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -85,7 +86,7 @@ const PRESET_DEFAULTS: Record<string, Partial<RouteFormState>> = {
     tlsMode: "automatic"
   },
   music: {
-    hostname: "music.freestonefamily.com",
+    hostname: music.hostname,
     platformKey: "music",
     displayName: "ACE Music Studio",
     upstreamProtocol: "http",

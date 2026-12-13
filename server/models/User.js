@@ -98,6 +98,10 @@ const schema = new mongoose.Schema({
     type: platformsSchema,
     default: () => ({ ...DEFAULT_USER_PLATFORMS }),
   },
+  musicAdmin: {
+    type: Boolean,
+    default: false,
+  },
   watchPreferences: {
     type: watchPreferencesSchema,
     default: () => normalizeWatchPreferences(),
@@ -120,6 +124,10 @@ const schema = new mongoose.Schema({
 
 schema.pre('validate', function normalizePlatforms() {
   this.platforms = normalizeUserPlatforms(this.platforms);
+  // A separate grant is only needed for standard users with Studio access.
+  if (!this.platforms.music || this.role === ROLES.ADMIN || this.isReviewSandbox || this.isReadOnly) {
+    this.musicAdmin = false;
+  }
   this.watchPreferences = normalizeWatchPreferences(this.watchPreferences);
 });
 

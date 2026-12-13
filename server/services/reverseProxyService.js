@@ -14,6 +14,7 @@ const ReverseProxyRoute = require('../models/ReverseProxyRoute');
 const ReverseProxyAuditLog = require('../models/ReverseProxyAuditLog');
 const ReverseProxySettings = require('../models/ReverseProxySettings');
 const caddyAdminService = require('./caddyAdminService');
+const music = require('../../shared/config/music.json');
 const { parseLocalHttpUrl, trimTrailingSlashes } = require('../utils/networkSafety');
 const { toAsciiSlug, trimTrailingCharacter } = require('../utils/stringSafety');
 
@@ -361,7 +362,7 @@ function buildPresetSuggestions({ includeManual = true } = {}) {
   }
 
   if (includeManual) {
-    suggestions.push({ id: 'ace-music', hostname: 'music.freestonefamily.com', ...ROUTE_PRESETS.music });
+    suggestions.push({ id: 'ace-music', hostname: music.hostname, ...ROUTE_PRESETS.music });
   }
   return suggestions;
 }

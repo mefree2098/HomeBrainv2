@@ -145,7 +145,7 @@ test('ensureBootstrapState seeds signing keys and the default Axiom client', asy
   const agentOpsClient = createdClients.find((client) => client.clientId === 'homebrain-agentops');
   const s2Client = createdClients.find((client) => client.clientId === 'homebrain-s2-voice-studio');
   const music = createdClients.find((client) => client.clientId === 'homebrain-ace-music');
-  assert.deepEqual(music.redirectUris, ['https://music.freestonefamily.com/auth/oidc/callback']);
+  assert.deepEqual(music.redirectUris, ['https://music.ntechr.com/auth/oidc/callback']);
   assert.equal(music.platform, 'music');
   assert.equal(music.requirePkce, true);
   assert.equal(music.tokenEndpointAuthMethod, 'none');
@@ -713,6 +713,9 @@ test('Studio requires an explicit active grant and respects revocation and token
   const allowed = await info();
   assert.equal(allowed.body.music_access, true);
   assert.equal(allowed.body.is_read_only, true);
+  assert.equal(allowed.body.role, 'user');
+  user.isReadOnly = false;
+  assert.equal((await info()).body.role, 'admin');
   await assert.rejects(oidcService.verifyIssuedAccessToken(req), { status: 401 });
   user.isReviewSandbox = true;
   assert.equal((await info()).statusCode, 401);
@@ -722,4 +725,72 @@ test('Studio requires an explicit active grant and respects revocation and token
   user.isActive = true;
   user.authVersion++;
   assert.equal((await info()).statusCode, 401);
+});
+
+test('Studio replaces the old callback and only grants the extra admin role to its own client', async (t) => {
+  const origin = 'https://example.com';
+  const oldUrl = process.env.HOMEBRAIN_PUBLIC_BASE_URL;
+  t.after(() => restoreEnv('HOMEBRAIN_PUBLIC_BASE_URL', oldUrl));
+  process.env.HOMEBRAIN_PUBLIC_BASE_URL = origin;
+  const keys = generateProviderKeys();
+  t.mock.method(OIDCProviderSettings, 'getSettings', async () => keys);
+  const studio = 'homebrain-ace-music';
+  const oldCallback = 'https://music.freestonefamily.com/auth/oidc/callback';
+  const callback = 'https://music.ntechr.com/auth/oidc/callback';
+  const clients = new Map();
+  t.mock.method(OIDCClient, 'findOne', async ({ clientId }) => clients.get(clientId));
+  t.mock.method(OIDCClient, 'create', async (client) => {
+    clients.set(client.clientId, { ...client, save: async () => {} });
+  });
+  await oidcService.ensureBootstrapState();
+  clients.get(studio).redirectUris = [oldCallback];
+  await oidcService.ensureBootstrapState();
+  assert.deepEqual(clients.get(studio).redirectUris, [callback]);
+
+  const user = {
+    _id: '507f1f77bcf86cd799439011', email: 'creator@example.com', role: 'user',
+    isActive: true, musicAdmin: true, platforms: { homebrain: false, axiom: true, music: true }
+  };
+  t.mock.method(UserService, 'get', async () => user);
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const code = {
+    userId: user._id, codeChallengeMethod: 'S256',
+    codeChallenge: crypto.createHash('sha256').update(verifier).digest('base64url')
+  };
+  t.mock.method(OIDCAuthorizationCode, 'findOneAndUpdate', async () => code);
+  async function exchange(clientId, redirectUri) {
+    Object.assign(code, { clientId, redirectUri });
+    const res = createMockResponse();
+    await oidcService.handleToken({
+      headers: {},
+      body: {
+        client_id: clientId, grant_type: 'authorization_code', code: 'valid-code',
+        redirect_uri: redirectUri, code_verifier: verifier
+      }
+    }, res);
+    return res;
+  }
+  assert.equal((await exchange(studio, oldCallback)).body.error, 'invalid_grant');
+  for (const [clientId, role] of [[studio, 'admin'], ['homebrain-axiom', 'user']]) {
+    const res = await exchange(clientId, clients.get(clientId).redirectUris[0]);
+    assert.equal(res.statusCode, 200);
+    for (const token of [res.body.access_token, res.body.id_token]) {
+      const claims = jwt.verify(token, keys.signingPublicKeyPem, {
+        algorithms: ['RS256'], issuer: origin, audience: clientId
+      });
+      assert.equal(claims.role, role);
+    }
+    const req = { headers: { authorization: 'Bearer ' + res.body.access_token } };
+    const info = createMockResponse();
+    await oidcService.handleUserInfo(req, info);
+    assert.equal(info.body.role, role);
+    if (clientId === studio) {
+      await assert.rejects(oidcService.verifyIssuedAccessToken(req), { status: 401 });
+      user.musicAdmin = false;
+      await oidcService.handleUserInfo(req, info);
+      assert.equal(info.body.role, 'user');
+      user.musicAdmin = true;
+    }
+  }
+  assert.equal(user.role, 'user');
 });
