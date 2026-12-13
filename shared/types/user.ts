@@ -40,6 +40,7 @@ export type User = {
   isActive: boolean
   isReadOnly?: boolean
   isReviewSandbox?: boolean
+  musicAdmin?: boolean
   platforms: UserPlatforms
   watchPreferences?: WatchPreferences
   defaultRedirectUrl?: string | null

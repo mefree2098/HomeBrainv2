@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
+const { ROLES } = require('../../shared/config/roles');
+const { hostname: musicHostname } = require('../../shared/config/music.json');
 
 const OIDCProviderSettings = require('../models/OIDCProviderSettings');
 const OIDCClient = require('../models/OIDCClient');
@@ -25,11 +27,7 @@ const DEFAULT_AUDIOBOOK_CLIENT_ID = 'homebrain-audiobook';
 const DEFAULT_AGENTOPS_CLIENT_ID = 'homebrain-agentops';
 const DEFAULT_S2_CLIENT_ID = 'homebrain-s2-voice-studio';
 const MUSIC_CLIENT_ID = 'homebrain-ace-music';
-const MUSIC_ORIGIN = 'https://music.freestonefamily.com';
-
-function canUseMusic(user) {
-  return user?.isActive === true && !user.isReviewSandbox && hasPlatformAccess(user, 'music');
-}
+const MUSIC_ORIGIN = `https://${musicHostname}`;
 const DEFAULT_S2_REDIRECT_URI = 'https://s2.ntechr.com/auth/oidc/callback';
 const DEFAULT_AGENTOPS_REDIRECT_URIS = Object.freeze([
   'https://agentops.ntechr.com/auth/callback',
@@ -42,6 +40,16 @@ const TOKEN_TTL_SECONDS = Math.max(300, Number(process.env.OIDC_TOKEN_TTL_SECOND
 const SUPPORTED_SCOPES = Object.freeze(['openid', 'profile', 'email']);
 const SUPPORTED_TOKEN_AUTH_METHODS = Object.freeze(['none', 'client_secret_post', 'client_secret_basic']);
 const SUPPORTED_PKCE_METHODS = Object.freeze(['S256']);
+
+function canUseMusic(user) {
+  return user?.isActive === true && !user.isReviewSandbox && hasPlatformAccess(user, 'music');
+}
+
+function roleForClient(user, clientId) {
+  if (clientId !== MUSIC_CLIENT_ID) return user.role;
+  if (!canUseMusic(user) || user.isReadOnly) return ROLES.USER;
+  return user.musicAdmin === true ? ROLES.ADMIN : user.role;
+}
 
 class OIDCRequestError extends Error {
   constructor(error, description, status = 400, options = {}) {
@@ -614,7 +622,10 @@ async function issueTokens(req, client, authorizationCode, user) {
   const settings = await getProviderSettings();
   const issuer = getRequestOrigin(req);
   const authTime = Math.floor(new Date(authorizationCode.authTime || user.lastLoginAt || Date.now()).getTime() / 1000);
-  const standardClaims = buildStandardClaims(user);
+  const standardClaims = {
+    ...buildStandardClaims(user),
+    role: roleForClient(user, client.clientId)
+  };
   const signingOptions = {
     algorithm: 'RS256',
     keyid: settings.signingKeyId,
@@ -626,7 +637,6 @@ async function issueTokens(req, client, authorizationCode, user) {
   const accessToken = jwt.sign({
     ...standardClaims,
     scope: (authorizationCode.scopes || []).join(' '),
-    role: user.role,
     auth_time: authTime,
     token_use: 'access',
     av: Number(user.authVersion) || 0
@@ -634,7 +644,6 @@ async function issueTokens(req, client, authorizationCode, user) {
 
   const idTokenPayload = {
     ...standardClaims,
-    role: user.role,
     auth_time: authTime
   };
 
@@ -680,6 +689,9 @@ async function handleToken(req, res) {
     const redirectUri = trimString(body.redirect_uri);
     if (!code || !redirectUri) {
       throw new OIDCRequestError('invalid_request', 'code and redirect_uri are required.');
+    }
+    if (client.clientId === MUSIC_CLIENT_ID && !client.redirectUris.includes(redirectUri)) {
+      throw new OIDCRequestError('invalid_grant', 'The Studio callback is no longer registered.');
     }
 
     const authorizationCode = await OIDCAuthorizationCode.findOneAndUpdate(
@@ -781,7 +793,7 @@ async function handleUserInfo(req, res) {
     res.setHeader('Pragma', 'no-cache');
     return res.status(200).json({
       ...buildStandardClaims(user),
-      role: user.role,
+      role: roleForClient(user, decoded.aud),
       ...(music ? { music_access: true, is_read_only: Boolean(user.isReadOnly) } : {})
     });
   } catch (error) {

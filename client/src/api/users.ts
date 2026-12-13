@@ -7,6 +7,7 @@ export type CreateUserPayload = {
   password: string;
   role: UserRole;
   isActive?: boolean;
+  musicAdmin?: boolean;
   platforms?: UserPlatforms;
 }
 
@@ -15,6 +16,7 @@ export type UpdateUserPayload = {
   email?: string;
   role?: UserRole;
   isActive?: boolean;
+  musicAdmin?: boolean;
   platforms?: UserPlatforms;
 }
 

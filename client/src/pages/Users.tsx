@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import music from "../../../shared/config/music.json";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -41,6 +42,7 @@ type UserFormState = {
   password: string;
   role: UserRole;
   isActive: boolean;
+  musicAdmin: boolean;
   platforms: UserPlatforms;
 }
 
@@ -50,6 +52,7 @@ const DEFAULT_FORM_STATE: UserFormState = {
   password: "",
   role: "user",
   isActive: true,
+  musicAdmin: false,
   platforms: DEFAULT_USER_PLATFORMS
 };
 
@@ -160,6 +163,7 @@ export function Users() {
       password: "",
       role: user.role,
       isActive: user.isActive,
+      musicAdmin: user.musicAdmin === true,
       platforms: normalizeUserPlatforms(user.platforms)
     });
     setIsUserDialogOpen(true);
@@ -192,14 +196,16 @@ export function Users() {
 
     setSaving(true);
     try {
+      const details = {
+        name: formState.name.trim(),
+        email: formState.email.trim(),
+        role: formState.role,
+        isActive: formState.isActive,
+        musicAdmin: formState.platforms.music && formState.role === "user" && formState.musicAdmin,
+        platforms: formState.platforms
+      };
       if (editingUser) {
-        const response = await updateUser(editingUser._id, {
-          name: formState.name.trim(),
-          email: formState.email.trim(),
-          role: formState.role,
-          isActive: formState.isActive,
-          platforms: formState.platforms
-        });
+        const response = await updateUser(editingUser._id, details);
 
         setUsers((prev) => prev.map((user) => (
           user._id === editingUser._id ? response.user : user
@@ -211,12 +217,8 @@ export function Users() {
         });
       } else {
         const response = await createUser({
-          name: formState.name.trim(),
-          email: formState.email.trim(),
-          password: formState.password,
-          role: formState.role,
-          isActive: formState.isActive,
-          platforms: formState.platforms
+          ...details,
+          password: formState.password
         });
 
         setUsers((prev) => [...prev, response.user]);
@@ -459,7 +461,11 @@ export function Users() {
                         {platforms.axiom ? (
                           <Badge variant="secondary">Axiom</Badge>
                         ) : null}
-                        {platforms.music ? <Badge variant="secondary">ACE Music Studio</Badge> : null}
+                        {platforms.music ? (
+                          <Badge variant="secondary">
+                            ACE Music Studio{!user.isReadOnly && (isAdminRole(user.role) || user.musicAdmin) ? " Admin" : ""}
+                          </Badge>
+                        ) : null}
                         {!platforms.homebrain && !platforms.axiom && !platforms.music ? (
                           <Badge variant="outline">No Platforms</Badge>
                         ) : null}
@@ -630,10 +636,25 @@ export function Users() {
                 <div className="space-y-1">
                   <div className="text-sm font-medium text-foreground">ACE Music Studio</div>
                   <p className="text-xs text-muted-foreground">
-                    Sign in at music.freestonefamily.com to create music and listen to shared songs.
+                    Sign in at {music.hostname} to create music and listen to shared songs.
                   </p>
                 </div>
               </label>
+              {formState.platforms.music && formState.role === "user" && !editingUser?.isReadOnly && !editingUser?.isReviewSandbox && (
+                <label htmlFor="music-admin" className="flex items-start gap-3 rounded-[1rem] border border-border/70 px-4 py-3">
+                  <Checkbox
+                    id="music-admin"
+                    checked={formState.musicAdmin}
+                    onCheckedChange={(checked) => updateForm("musicAdmin", checked === true)}
+                  />
+                  <div className="space-y-1">
+                    <div className="text-sm font-medium text-foreground">Music admin</div>
+                    <p className="text-xs text-muted-foreground">
+                      Grant admin privileges only in ACE Music Studio.
+                    </p>
+                  </div>
+                </label>
+              )}
             </div>
           </div>
 

@@ -78,9 +78,10 @@ router.post('/', async (req, res) => {
       role = 'user',
       isActive = true,
       isReadOnly = false,
+      musicAdmin = false,
       platforms
     } = req.body || {};
-    const user = await UserService.create({ email, password, name, role, isActive, isReadOnly, platforms });
+    const user = await UserService.create({ email, password, name, role, isActive, isReadOnly, musicAdmin, platforms });
 
     return res.status(201).json({
       success: true,
@@ -92,6 +93,7 @@ router.post('/', async (req, res) => {
     const statusCode = error.message?.includes('already exists')
       || error.message?.includes('required')
       || error.message?.includes('Role must')
+      || error.message?.includes('must be a boolean')
       ? 400
       : 500;
 
