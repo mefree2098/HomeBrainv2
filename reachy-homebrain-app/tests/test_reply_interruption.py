@@ -1,6 +1,8 @@
+import json
 from collections import deque
 from threading import Lock
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -23,13 +25,36 @@ def test_only_explicit_sleep_requests_are_commands():
     assert not spoken_sleep_command("Go to sleep and turn off the lights.")
 
 
+@pytest.fixture
+def sleep_verifier():
+    verifier = WakeVerifier.__new__(WakeVerifier)
+    verifier.history = PcmRingBuffer(PCM_BYTES_PER_SECOND)
+    verifier.model = object()
+    verifier.recognizer_factory = Mock()
+    verifier.reset()
+    detector = SimpleNamespace(
+        process_pcm=Mock(return_value=[]), health=Mock(return_value={"models": ["Hey Anna", "Hey Henry"]}),
+    )
+    return verifier, detector
+
+
+def sleep_result(transcript, start=0.0, confidence=0.96):
+    words = [
+        {"word": word, "conf": confidence, "start": start + i / 4, "end": start + (i + 1) / 4}
+        for i, word in enumerate(transcript.split())
+    ]
+    return json.dumps({"result": words})
+
+
 @pytest.mark.parametrize(
     ("heard", "expected"),
     [
         ("hey anna wake up", "Hey Anna"),
         ("hey henry please wake up", "Hey Henry"),
+        ("hey anna could you wake up", "Hey Anna"),
         ("hey anna", None),
         ("wake up", None),
+        ("hey anna wait up", None),
         ("hey hannah wake up", None),
         ("hey anna don't wake up", None),
         ("hey henry wake up the kids", None),
@@ -37,24 +62,63 @@ def test_only_explicit_sleep_requests_are_commands():
         ("hey henry turn on the lights", None),
     ],
 )
-def test_asleep_requires_full_configured_command_after_pause(heard, expected):
-    verifier = WakeVerifier.__new__(WakeVerifier)
-    verifier.history = PcmRingBuffer(PCM_BYTES_PER_SECOND)
-    verifier.recent_levels = deque(maxlen=32)
+def test_sleep_uses_local_speech_boundaries_even_in_continuous_noise(sleep_verifier, heard, expected):
+    verifier, detector = sleep_verifier
+    decoder = verifier.recognizer_factory.return_value
+    decoder.AcceptWaveform.side_effect = [False] * 6 + [True]
+    decoder.Result.return_value = sleep_result(heard)
+    loud = b"\x00\x20" * 16_000
+    for _ in range(6):
+        assert verifier.process_sleep(loud, detector) is None
+    assert verifier.process_sleep(loud, detector) == expected
+    verifier.recognizer_factory.assert_called_once()
+    assert detector.process_pcm.call_count == decoder.AcceptWaveform.call_count == 7
+
+
+@pytest.mark.parametrize(
+    ("gap", "interruption", "expected"),
+    [
+        (2.0, None, "Hey Henry"),
+        (4.0, None, "Hey Henry"),
+        (4.1, None, None),
+        (2.0, "other speech", None),
+        (2.0, "don't", None),
+    ],
+)
+def test_paused_wake_needs_a_recent_name_and_no_intervening_speech(
+    sleep_verifier, gap, interruption, expected,
+):
+    verifier, detector = sleep_verifier
+    decoder = verifier.recognizer_factory.return_value
+    decoder.Result.return_value = sleep_result("hey henry")
+    assert verifier.process_sleep(b"first", detector) is None
+    decoder.Result.return_value = sleep_result(interruption or "", start=1)
+    assert verifier.process_sleep(b"pause", detector) is None
+    decoder.Result.return_value = sleep_result("wake up", start=0.5 + gap)
+    assert verifier.process_sleep(b"second", detector) == expected
+    assert verifier.process_sleep(b"repeat", detector) is None
+
+
+def test_sleep_drops_pending_name_on_reset_or_configuration_change(sleep_verifier):
+    verifier, detector = sleep_verifier
+    decoder = verifier.recognizer_factory.return_value
+    decoder.Result.return_value = sleep_result("hey anna")
+    assert verifier.process_sleep(b"first", detector) is None
     verifier.reset()
-    detector = SimpleNamespace(
-        process_pcm=lambda _pcm: [], health=lambda: {"models": ["Hey Anna", "Hey Henry"]},
-    )
-    words = [{"word": word, "conf": 0.96} for word in heard.split()]
-    verifier._recognize = lambda _pcm, _grammar: words
-    speech = b"\x00\x20" * 5000
-    assert verifier.process_sleep(speech, detector) is None
-    assert verifier.process_sleep(bytes(PCM_BYTES_PER_SECOND // 2), detector) is None
-    assert verifier.process_sleep(bytes(PCM_BYTES_PER_SECOND // 2), detector) == expected
-    assert not len(verifier.sleep_audio)
-    assert verifier.confirm_wake_up(("Hey Joan",), speech) is None
-    words[-1]["conf"] = 0.3
-    assert verifier.confirm_wake_up(("Hey Anna", "Hey Henry"), speech) is None
+    decoder.Result.return_value = sleep_result("wake up", start=2)
+    assert verifier.process_sleep(b"second", detector) is None
+    decoder.Result.return_value = sleep_result("hey anna")
+    assert verifier.process_sleep(b"first", detector) is None
+    detector.health.return_value = {"models": ["Hey Henry"]}
+    decoder.Result.return_value = sleep_result("wake up", start=2)
+    assert verifier.process_sleep(b"second", detector) is None
+    decoder.Result.return_value = sleep_result("hey anna wake up")
+    assert verifier.process_sleep(b"disabled", detector) is None
+    decoder.Result.return_value = sleep_result("hey henry wake up", confidence=0.3)
+    assert verifier.process_sleep(b"uncertain", detector) is None
+    detector.health.return_value = {"models": []}
+    assert verifier.process_sleep(b"empty", detector) is None
+    assert verifier.sleep_listener is None
 
 
 @pytest.mark.parametrize(
