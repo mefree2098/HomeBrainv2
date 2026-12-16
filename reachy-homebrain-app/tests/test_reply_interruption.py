@@ -10,6 +10,7 @@ from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.conversation.wake import (
     MAX_INTERRUPTION_BYTES,
     PCM_BYTES_PER_SECOND,
+    SleepCommandListener,
     WakeCheck,
     WakeVerifier,
     spoken_sleep_command,
@@ -44,6 +45,58 @@ def sleep_result(transcript, start=0.0, confidence=0.96):
         for i, word in enumerate(transcript.split())
     ]
     return json.dumps({"result": words})
+
+
+@pytest.mark.parametrize(
+    ("heard", "expected"),
+    [
+        ("hey anna go to sleep", True),
+        ("go to sleep", True),
+        ("please go to sleep", True),
+        ("can you go to sleep please", True),
+        ("don't go to sleep", False),
+        ("when should i go to sleep", False),
+        ("go to sleep and turn off the lights", False),
+        ("[unk] go to sleep", False),
+        ("go to sleep [unk]", False),
+        ("go to the store", False),
+        ("wake up", False),
+    ],
+)
+def test_local_sleep_waits_for_a_complete_command_without_a_provider_transcript(
+    sleep_verifier, heard, expected,
+):
+    verifier, _ = sleep_verifier
+    listener = SleepCommandListener(verifier, "Hey Anna")
+    decoder = verifier.recognizer_factory.return_value
+    decoder.AcceptWaveform.side_effect = [True, False, True]
+    decoder.Result.side_effect = [sleep_result(""), sleep_result(heard)]
+    assert not listener.process(b"pause after name")
+    assert not listener.process(b"partial command")
+    assert listener.process(b"speech boundary") is expected
+    assert listener.finished
+    assert not listener.process(b"another utterance")
+    assert decoder.AcceptWaveform.call_count == 3
+
+
+def test_local_sleep_accepts_a_pause_after_the_verified_name(sleep_verifier):
+    verifier, _ = sleep_verifier
+    listener = SleepCommandListener(verifier, "Hey Henry")
+    decoder = verifier.recognizer_factory.return_value
+    decoder.Result.side_effect = [sleep_result("hey henry"), sleep_result("go to sleep", start=2)]
+    assert not listener.process(b"name")
+    assert listener.process(b"command")
+
+
+def test_local_sleep_rejects_uncertain_or_disconnected_words(sleep_verifier):
+    verifier, _ = sleep_verifier
+    decoder = verifier.recognizer_factory.return_value
+    decoder.Result.return_value = sleep_result("go to sleep", confidence=0.4)
+    assert not SleepCommandListener(verifier, "Hey Anna").process(b"uncertain")
+    result = json.loads(sleep_result("go to sleep"))
+    result["result"][-1].update(start=2, end=2.25)
+    decoder.Result.return_value = json.dumps(result)
+    assert not SleepCommandListener(verifier, "Hey Anna").process(b"unrelated speech")
 
 
 @pytest.mark.parametrize(

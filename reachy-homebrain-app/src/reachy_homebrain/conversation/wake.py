@@ -22,6 +22,14 @@ TAIL_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
 SILENCE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
 WAKE_UP_PAUSE_SECONDS = 4.0
 WAKE_UP_COMMANDS = ("wake up", "please wake up", "wake up please", "could you wake up", "can you wake up")
+SLEEP_GRAMMAR = (
+    "[unk]", "go to sleep", "please", "could you", "can you", "would you",
+    # Give negations, questions, continuations and similar requests their own paths.
+    "don't go to sleep", "do not go to sleep", "never", "when should i go to sleep",
+    "i want to go to sleep", "go to sleep and", "at", "now", "do you", "did you", "how do i",
+    "tell me", "say", "put the baby to sleep", "sing me to sleep", "wake up",
+    "go to school", "go to the store", "go to the street", "turn off the lights",
+)
 MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
@@ -95,7 +103,7 @@ class WakeCheck(NamedTuple):
     phrase: str | None
     trailing: bytes = b""
     rejected_greeting: bool = False
-    preroll: bytes = b""
+    greeting: bytes = b""
 
 
 class Interruption(NamedTuple):
@@ -109,6 +117,39 @@ class WakeCandidate(NamedTuple):
     audio: bytes
     trained: bool
     complete: bool = True
+
+
+class SleepCommandListener:
+    """Check just the first complete utterance after a confirmed wake phrase."""
+
+    def __init__(self, verifier: "WakeVerifier", phrase: str) -> None:
+        grammar = [phrase.casefold(), *SLEEP_GRAMMAR]
+        self.decoder = verifier.recognizer_factory(verifier.model, SAMPLE_RATE, json.dumps(grammar))
+        self.decoder.SetWords(True)
+        self.greeting = phrase.casefold().split()
+        self.finished = False
+
+    def process(self, pcm: bytes) -> bool:
+        if self.finished or not self.decoder.AcceptWaveform(pcm):
+            return False
+        words = json.loads(self.decoder.Result()).get("result", [])
+        # The name was already verified. It may be joined to the command
+        # or end at a separate speech boundary before the ready chime.
+        if self.greeting and [word["word"] for word in words[:len(self.greeting)]] == self.greeting:
+            words = words[len(self.greeting):]
+            self.greeting = []
+        if not words:
+            return False
+        # Never reinterpret the end of a longer request as a standalone directive.
+        self.finished = True
+        return (
+            spoken_sleep_command(" ".join(word["word"] for word in words))
+            and all(word["conf"] >= MIN_WORD_CONFIDENCE for word in words)
+            and all(
+                after["start"] - before["end"] <= MAX_WAKE_WORD_GAP_SECONDS
+                for before, after in pairwise(words)
+            )
+        )
 
 
 class SleepListener:
@@ -424,7 +465,8 @@ class WakeVerifier:
                 ):
                     continue
                 end = min(len(pcm), round(words[-1]["end"] * SAMPLE_RATE) * 2)
-                return WakeCheck(phrase, pcm[end:], preroll=pcm[max(0, end - COMMAND_PRE_ROLL_BYTES):end])
+                begin = max(0, round(words[0]["start"] * SAMPLE_RATE) * 2 - COMMAND_PRE_ROLL_BYTES)
+                return WakeCheck(phrase, pcm[end:], greeting=pcm[begin:end])
         rejected_greeting = any(
             candidate.startswith(("hey ", "hi ", "hello ", "okay "))
             and spoken[: len(candidate.split())] == tuple(candidate.split())
