@@ -50,6 +50,7 @@ from .wake import (
     MODEL_NAME,
     PCM_BYTES_PER_SECOND,
     Interruption,
+    SleepCommandListener,
     WakeCandidate,
     WakeCheck,
     WakeVerifier,
@@ -134,6 +135,7 @@ class WakeConversationClient(HomeBrainClient):
         self.stop_confirmation: asyncio.Task[bool] | None = None
         self.transcription_restart: asyncio.Task[None] | None = None
         self.wake_candidate: WakeCandidate | None = None
+        self.sleep_command: SleepCommandListener | None = None
         self.follow_up: tuple[str, float] | None = None
         self.follow_up_audio = FollowUpAudio()
         self.follow_up_voice: str | None = None
@@ -417,6 +419,7 @@ class WakeConversationClient(HomeBrainClient):
         self.wake_command_audio.clear()
         self.wake_command_preroll = None
         self.command_level_buffer.clear()
+        self.sleep_command = None
         self.wake_candidate = None
         self.follow_up = None
         self.follow_up_voice = None
@@ -482,6 +485,9 @@ class WakeConversationClient(HomeBrainClient):
             self._clear_wake_history()
             if active:
                 await self.stream.clear_audio_queue()
+                if action == "sleep":
+                    # A local command can finish before the remote turn does.
+                    self._restart_transcription()
             if action == "sleep":
                 self.tts.invalidate()
             result = await super()._execute_robot_command(message, action)
@@ -597,12 +603,14 @@ class WakeConversationClient(HomeBrainClient):
         if confirmed.phrase is not None:
             await self._start_turn(
                 confirmed.phrase, confirmed.trailing + following_pcm,
-                acknowledged=True, preroll=confirmed.preroll,
+                acknowledged=True, greeting=confirmed.greeting,
             )
         elif follow_up is not None and candidate.complete and not confirmed.rejected_greeting:
             await self._start_turn(follow_up, candidate.audio + following_pcm, acknowledged=False)
 
-    async def _start_turn(self, phrase: str, pcm: bytes, *, acknowledged: bool, preroll: bytes = b"") -> None:
+    async def _start_turn(
+        self, phrase: str, pcm: bytes, *, acknowledged: bool, greeting: bytes = b"",
+    ) -> None:
         if not self._accept_wake() or self.controller.sleeping:
             return
         self.follow_up = None
@@ -622,8 +630,12 @@ class WakeConversationClient(HomeBrainClient):
             chime = asyncio.create_task(asyncio.to_thread(self._play_ready_chime), name="reachy-ready-chime")
             self._message_tasks.add(chime)
             chime.add_done_callback(self._message_task_done)
-            self.wake_command_preroll = preroll
-            await self._start_wake_command(pcm)
+            # Decode the name and command together locally so the name cutoff
+            # can't clip "go". Keep the provider's short pre-roll unchanged.
+            self.wake_command_preroll = greeting[-COMMAND_PRE_ROLL_BYTES:]
+            self.sleep_command = SleepCommandListener(self.verifier, phrase)
+            if not await self._check_sleep_command(greeting + pcm):
+                await self._start_wake_command(pcm)
         else:
             LOGGER.info("Continuing the conversation with %s", phrase)
             await self._transcribe_pcm(pcm)
@@ -658,6 +670,26 @@ class WakeConversationClient(HomeBrainClient):
         self.wake_command_audio.clear()
         await self._transcribe_pcm((preroll if command_started or not paused else b"") + audio)
 
+    async def _check_sleep_command(self, pcm: bytes) -> bool:
+        listener = self.sleep_command
+        if listener is None or listener.finished or not pcm:
+            return False
+        epoch = self.controller.admit_arrival(stop=False)
+        matched = await asyncio.to_thread(listener.process, pcm)
+        handler = self.handler
+        if (
+            listener is not self.sleep_command or not self._accept_wake() or self.controller.sleeping
+            or handler.reply_wake_word is None or handler.command_ready or handler.stop_requested
+            or epoch != self.controller.admit_arrival(stop=False)
+        ):
+            return True
+        if matched:
+            LOGGER.info("Confirmed go to sleep locally for %s", handler.reply_wake_word)
+            handler.command_ready = handler.direct_request = True
+            self._request_voice_motion("sleep", handler.reply_wake_word)
+            return True
+        return False
+
     async def _continue_turn(self, pcm: bytes, now: float) -> None:
         handler = self.handler
         if handler.stop_requested:
@@ -667,6 +699,7 @@ class WakeConversationClient(HomeBrainClient):
             self._request_voice_motion("sleep", handler.reply_wake_word)
             return
         if handler.command_ready and not self.capture_reported:
+            self.sleep_command = None
             self.verifier.reset()
             LOGGER.info("Transcription completed for %s", handler.reply_wake_word)
             self.capture_reported = True
@@ -676,6 +709,9 @@ class WakeConversationClient(HomeBrainClient):
         if handler.command_ready and await self._listen_during_reply(pcm):
             return
         if not handler.command_ready and now < self.capture_deadline:
+            # Keep listening locally while the provider finalizes a short command.
+            if await self._check_sleep_command(pcm):
+                return
             if self.capture_flushed:
                 await self._transcribe_pcm(b"")
                 return
@@ -780,7 +816,7 @@ class WakeConversationClient(HomeBrainClient):
             LOGGER.info("Stopped playback by voice command")
         elif wake is not None and wake.phrase is not None:
             await self._start_turn(
-                wake.phrase, wake.trailing + following, acknowledged=True, preroll=wake.preroll,
+                wake.phrase, wake.trailing + following, acknowledged=True, greeting=wake.greeting,
             )
         elif phrase is not None:
             LOGGER.info("Accepted a spoken interruption for %s", phrase)
