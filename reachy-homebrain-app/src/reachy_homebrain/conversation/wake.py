@@ -1,6 +1,7 @@
 """Confirm a wake-word candidate from the local microphone before sharing audio."""
 
 import json
+import logging
 import re
 from collections import deque
 from difflib import SequenceMatcher
@@ -19,7 +20,8 @@ PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
 PRE_ROLL_BYTES = int(1.8 * PCM_BYTES_PER_SECOND)
 TAIL_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
 SILENCE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
-WAKE_UP_PAUSE_BYTES = int(0.85 * PCM_BYTES_PER_SECOND)
+WAKE_UP_PAUSE_SECONDS = 4.0
+WAKE_UP_COMMANDS = ("wake up", "please wake up", "wake up please", "could you wake up", "can you wake up")
 MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
@@ -38,6 +40,7 @@ COMMAND_PRE_ROLL_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
 TRAINED_WAKE_LOOKBACK_SECONDS = 1.2
 MAX_WAKE_WORD_GAP_SECONDS = 0.40
 MODEL_NAME = "vosk-model-small-en-us-0.15"
+LOGGER = logging.getLogger(__name__)
 SIMILAR_PHRASES = (
     "hey anna", "hey henry", "hey hannah", "hey ann", "hey andrew",
     "hey anthony", "hey emma", "hey on a", "hey harry", "hey heather",
@@ -108,6 +111,52 @@ class WakeCandidate(NamedTuple):
     complete: bool = True
 
 
+class SleepListener:
+    """Stream local audio to Vosk and match a named command across speech boundaries."""
+
+    def __init__(self, recognizer_factory, model, phrases: tuple[str, ...]) -> None:
+        self.phrases = phrases
+        self.names = {phrase.casefold(): phrase for phrase in phrases}
+        self.commands = {
+            f"{name} {command}": phrase
+            for name, phrase in self.names.items()
+            for command in WAKE_UP_COMMANDS
+        }
+        # Similar names and competing requests keep the grammar from forcing a match.
+        grammar = [
+            "[unk]", *SIMILAR_PHRASES, *WAKE_UP_COMMANDS, "don't wake up", "do not wake up",
+            "wake up the kids", "wake up at five", "what's up", "get up", "wait up",
+            "go to sleep", "turn on the lights", "are you awake",
+            *self.commands,
+        ]
+        self.decoder = recognizer_factory(model, SAMPLE_RATE, json.dumps(grammar))
+        self.decoder.SetWords(True)
+        self.pending: tuple[str, float] | None = None
+
+    def process(self, pcm: bytes) -> str | None:
+        # Use the recognizer's speech boundaries. A fan or music can keep a
+        # microphone above a fixed volume threshold for the entire request.
+        if not self.decoder.AcceptWaveform(pcm):
+            return None
+        words = json.loads(self.decoder.Result()).get("result", [])
+        if not words:
+            return None
+        pending, self.pending = self.pending, None
+        if any(word["conf"] < MIN_WORD_CONFIDENCE for word in words):
+            return None
+        spoken = " ".join(word["word"] for word in words)
+        if spoken in self.names:
+            # Vosk word times stay relative to this stream across Result() calls.
+            self.pending = self.names[spoken], words[-1]["end"]
+            LOGGER.info("Sleep listener heard a configured name and is waiting for the wake command")
+            return None
+        if spoken in WAKE_UP_COMMANDS and pending is not None:
+            phrase, end = pending
+            if 0 <= words[0]["start"] - end <= WAKE_UP_PAUSE_SECONDS:
+                return phrase
+        return self.commands.get(spoken)
+
+
 class WakeVerifier:
     def __init__(self, model_path: Path) -> None:
         from vosk import KaldiRecognizer, Model, SetLogLevel
@@ -128,7 +177,7 @@ class WakeVerifier:
 
     def reset(self) -> None:
         self.history.clear()
-        self.sleep_audio = PcmRingBuffer(4 * PCM_BYTES_PER_SECOND)
+        self.sleep_listener: SleepListener | None = None
         self.tail_bytes_left = 0
         self.voiced_bytes = 0
         self.silence_bytes = 0
@@ -216,36 +265,17 @@ class WakeVerifier:
         )
 
     def process_sleep(self, pcm: bytes, detector: WakeWordRuntime) -> str | None:
-        """Decode one complete, named wake command locally, with room for a pause after the name."""
+        """Keep only the local wake recognizers active during sleep."""
         detector.process_pcm(pcm)
-        self.sleep_audio.append(pcm)
-        if not self._voice_window_complete(pcm) or self.silence_bytes < WAKE_UP_PAUSE_BYTES:
-            return None
-        audio = self.sleep_audio.snapshot()
-        complete = self.segment_bytes <= len(audio)
-        self.reset()
         phrases = self.configured_phrases(detector)
-        if not complete or not phrases:
+        if not phrases:
+            self.sleep_listener = None
             return None
-        return self.confirm_wake_up(phrases, audio)
-
-    def confirm_wake_up(self, phrases: tuple[str, ...], audio: bytes) -> str | None:
-        commands = {
-            f"{phrase.casefold()} {suffix}": phrase
-            for phrase in phrases
-            for suffix in ("wake up", "please wake up", "wake up please")
-        }
-        # Include competing decodes so a similar name, negation, or longer
-        # command cannot be forced into the only words the decoder knows.
-        grammar = [
-            "[unk]", *SIMILAR_PHRASES, "wake up", "please wake up", "wake up please",
-            "don't wake up", "do not wake up", "wake up the kids", "what's up", "get up",
-            "go to sleep", "turn on the lights", *commands,
-        ]
-        words = self._recognize(audio, grammar)
-        if any(word["conf"] < MIN_WORD_CONFIDENCE for word in words):
-            return None
-        return commands.get(" ".join(word["word"] for word in words))
+        listener = self.sleep_listener
+        if listener is None or listener.phrases != phrases:
+            listener = SleepListener(self.recognizer_factory, self.model, phrases)
+            self.sleep_listener = listener
+        return listener.process(pcm)
 
     def interruption_candidate(
         self, pcm: bytes, threshold: float, *, allow_candidate: bool = True,

@@ -36,8 +36,9 @@ HomeBrain. It does not expose an additional web server.
 
 In the conversation app, say “Hey Anna, go to sleep” or “Hey Henry, go to sleep.”
 Reachy plays its native sleep animation, snores for two seconds, and pauses face
-tracking, idle movement, and conversation. While asleep, the companion checks audio
-locally for a configured name followed by “wake up.” The name alone leaves Reachy asleep.
+tracking, idle movement, and conversation. After the snore, the companion listens
+locally for a configured name followed by “wake up.” You can pause for up to four
+seconds after the name. The name alone leaves Reachy asleep.
 
 Say “Hey Anna, wake up” or “Hey Henry, wake up” to run the wake animation and hear
 the selected voice. Tracking and idle motion resume according to the current settings.

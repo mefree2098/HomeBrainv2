@@ -379,7 +379,10 @@ class WakeConversationClient(HomeBrainClient):
                 LOGGER.warning("Reachy transcription disconnected: %s", type(error).__name__)
             finally:
                 self.handler.end_turn()
-                self._clear_wake_history()
+                # Reconnecting the conversation provider must not erase a local
+                # wake phrase in progress. Privacy transitions still reset it.
+                if not self.controller.sleeping:
+                    self._clear_wake_history()
             await asyncio.sleep(2)
 
     def _disable_software_privacy(self) -> None:
@@ -463,6 +466,8 @@ class WakeConversationClient(HomeBrainClient):
         task.add_done_callback(self._message_task_done)
 
     async def _execute_robot_command(self, message: dict, action: str) -> dict:
+        if action == "stop" and self.controller.sleeping:
+            self._clear_wake_history()
         if action not in {"sleep", "wake"}:
             return await super()._execute_robot_command(message, action)
         if "_homebrainArrivalEpoch" not in message:
@@ -498,9 +503,6 @@ class WakeConversationClient(HomeBrainClient):
     async def _on_pcm(self, pcm: bytes) -> None:
         if self.verifier is None or self.wake_word is None or not self._accept_wake():
             return
-        if not self.wake_monitor_reported:
-            LOGGER.info("Local wake monitoring is receiving microphone audio")
-            self.wake_monitor_reported = True
         now = time.monotonic()
         if self._tts_lock.locked():
             self.rearm_at = now + ECHO_TAIL_SECONDS
@@ -513,12 +515,21 @@ class WakeConversationClient(HomeBrainClient):
             epoch = self.controller.admit_arrival(stop=False)
             phrase = await asyncio.to_thread(self.verifier.process_sleep, pcm, self.wake_word)
             if (
+                not self.wake_monitor_reported and self.verifier.sleep_listener is not None
+                and np.any(np.frombuffer(pcm, dtype="<i2"))
+            ):
+                LOGGER.info("Sleep listener is processing non-silent microphone audio locally")
+                self.wake_monitor_reported = True
+            if (
                 phrase and self.controller.sleeping and self._accept_wake()
                 and generation == self._audio_recording_generation
                 and epoch == self.controller.admit_arrival(stop=False)
             ):
                 self._request_voice_motion("wake", phrase)
             return
+        if not self.wake_monitor_reported:
+            LOGGER.info("Local wake monitoring is receiving microphone audio")
+            self.wake_monitor_reported = True
         if self.private_capture is not None:
             self.private_capture.feed(pcm)
             return
