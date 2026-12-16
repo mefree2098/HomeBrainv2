@@ -88,6 +88,41 @@ def test_local_sleep_accepts_a_pause_after_the_verified_name(sleep_verifier):
     assert listener.process(b"command")
 
 
+@pytest.mark.parametrize(
+    ("heard", "expected"),
+    [
+        ("hey anna go to sleep", "Hey Anna"),
+        ("hey henry please go to sleep", "Hey Henry"),
+        ("go to sleep", None),
+        ("hey hannah go to sleep", None),
+        ("hi anna go to sleep", None),
+        ("hey anna don't go to sleep", None),
+        ("hey henry go to sleep and turn off the lights", None),
+    ],
+)
+def test_local_follow_up_needs_a_fresh_configured_name(sleep_verifier, heard, expected):
+    verifier, detector = sleep_verifier
+    listener = SleepCommandListener(verifier, follow_up_phrases=verifier.configured_phrases(detector))
+    decoder = verifier.recognizer_factory.return_value
+    decoder.Result.return_value = sleep_result(heard)
+    assert listener.process(b"follow up") is (expected is not None)
+    if expected:
+        assert listener.phrase == expected
+
+
+def test_follow_up_validates_a_separate_greeting_before_the_command(sleep_verifier):
+    verifier, _ = sleep_verifier
+    decoder = verifier.recognizer_factory.return_value
+    for name, confidence, expected in (("hey anna", 0.95, True), ("hey anna", 0.4, False),
+                                       ("hey henry", 0.95, False)):
+        listener = SleepCommandListener(verifier, follow_up_phrases=("Hey Anna",))
+        decoder.Result.side_effect = [
+            sleep_result(name, confidence=confidence), sleep_result("go to sleep", start=1.5),
+        ]
+        assert not listener.process(b"greeting")
+        assert listener.process(b"command") is expected
+
+
 def test_local_sleep_rejects_uncertain_or_disconnected_words(sleep_verifier):
     verifier, _ = sleep_verifier
     decoder = verifier.recognizer_factory.return_value

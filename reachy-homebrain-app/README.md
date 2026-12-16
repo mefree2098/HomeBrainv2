@@ -37,6 +37,7 @@ HomeBrain. It does not expose an additional web server.
 In the conversation app, say “Hey Anna, go to sleep” or “Hey Henry, go to sleep.”
 After confirming the name, Reachy checks the full command locally at the end of
 speech, so a missing final transcript doesn't prevent sleep.
+Use the full phrase even just after a reply to enable this local check.
 Reachy plays its native sleep animation, snores for two seconds, and pauses face
 tracking, idle movement, and conversation. After the snore, the companion listens
 locally for a configured name followed by “wake up.” You can pause for up to four
