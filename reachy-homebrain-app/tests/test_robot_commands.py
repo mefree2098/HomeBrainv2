@@ -45,6 +45,35 @@ def controller(robot: FakeRobot) -> RobotController:
     return value
 
 
+@pytest.mark.parametrize(
+    ("mode", "parked", "asleep"),
+    [("disabled", True, True), ("enabled", True, False), ("disabled", False, False)],
+)
+def test_restart_only_restores_sleep_with_both_pose_and_motor_evidence(
+    controller, robot, monkeypatch, mode, parked, asleep,
+):
+    backend = SimpleNamespace(motor_control_mode=mode)
+    robot.client.get_status = lambda *, wait: SimpleNamespace(backend_status=backend)
+    monkeypatch.setattr("reachy_homebrain.robot._in_sleep_pose", lambda pose: parked)
+    assert controller.restore_sleep_if_parked() is asleep
+    assert not robot.calls
+    controller.configure_privacy(camera_enabled=True, speech_direction_enabled=False,
+                                 face_tracking_default=True)
+    controller.apply_operational_settings({"idleMotionEnabled": True})
+    assert controller.sleeping is asleep
+    assert controller.tracking.active is not asleep
+    assert controller.idle_motion_enabled is not asleep
+    if asleep:
+        assert not robot.calls
+        assert controller.execute_message(command("rise", "wake"))["success"]
+        assert not controller.sleeping and controller.tracking.active and controller.idle_motion_enabled
+
+
+def test_restart_without_daemon_state_does_not_assume_sleep(controller):
+    assert not controller.restore_sleep_if_parked()
+    assert not controller.sleeping
+
+
 def test_sleep_pauses_tracking_and_idle_until_native_wake(controller, robot):
     controller.tracking.request("explicit", 0.8)
     controller.tracking.request("presence", 0.01)

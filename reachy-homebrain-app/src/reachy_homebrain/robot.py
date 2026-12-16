@@ -24,6 +24,16 @@ class RobotCommandError(RuntimeError):
     """A semantic command is unsupported or unsafe."""
 
 
+def _in_sleep_pose(pose: np.ndarray) -> bool:
+    # Match the daemon's sleep pose and tolerance (translation in mm plus
+    # rotation in degrees). The SDK is optional in the offline command tests.
+    from reachy_mini.reachy_mini import SLEEP_HEAD_POSE
+    from reachy_mini.utils.interpolation import distance_between_poses
+
+    _, _, distance = distance_between_poses(pose, SLEEP_HEAD_POSE)
+    return bool(distance <= 10.0)
+
+
 def _finite_number(
     parameters: Mapping[str, Any],
     name: str,
@@ -564,14 +574,28 @@ class RobotController:
         value = getattr(self._motion_context, "token", None)
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
-    def _reported_motor_mode(self) -> str | None:
+    def _reported_motor_mode(self, *, wait: bool = False) -> str | None:
         try:
-            status = self.robot.client.get_status(wait=False)
+            status = self.robot.client.get_status(wait=wait)
             mode = status.backend_status.motor_control_mode
             value = getattr(mode, "value", mode)
             return value if isinstance(value, str) and value in self.MOTOR_MODES else None
         except (AttributeError, AssertionError, OSError, RuntimeError):
             return None
+
+    def restore_sleep_if_parked(self) -> bool:
+        """Recover a sleeping robot at startup without moving it or replaying its snore."""
+        if self._reported_motor_mode(wait=True) != "disabled":
+            return False
+        try:
+            if not _in_sleep_pose(self.robot.get_current_head_pose()):
+                return False
+        except (AttributeError, AssertionError, ImportError, OSError, RuntimeError, ValueError):
+            return False
+        self.tracking.set_paused(True)
+        self.sleeping = True
+        self.motor_mode = "disabled"
+        return True
 
     def _conversation_motion_enabled(self) -> bool:
         return self.idle_motion_enabled and not self.sleeping and self._reported_motor_mode() == "enabled"

@@ -105,6 +105,10 @@ def write_cue(path: Path, samples: np.ndarray) -> None:
 class WakeConversationClient(HomeBrainClient):
     def __init__(self, *args, instance_path: str, verifier_path: Path, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        if self.controller.restore_sleep_if_parked():
+            LOGGER.info("Restored sleep mode from the robot's parked head and disabled motors")
+        else:
+            app_lifecycle.wake_up_if_sleeping(self.robot, LOGGER)
         self.verifier_path = verifier_path
         self.verifier: WakeVerifier | None = None
         self.handler = WakeSpeechHandler(
@@ -870,7 +874,6 @@ def conversation_client(robot, config_path: Path, instance_root: Path) -> partia
     load_settings_into_runtime(instance_path)
     set_custom_profile(f"{USER_PERSONALITIES_DIRNAME}/homebrain")
     app_lifecycle.initialize_tools_with_default_fallback(instance_path, LOGGER)
-    app_lifecycle.wake_up_if_sleeping(robot, LOGGER)
     return partial(
         WakeConversationClient,
         instance_path=instance_path,
