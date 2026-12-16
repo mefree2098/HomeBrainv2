@@ -119,36 +119,65 @@ class WakeCandidate(NamedTuple):
     complete: bool = True
 
 
-class SleepCommandListener:
-    """Check just the first complete utterance after a confirmed wake phrase."""
+def _wake_grammar(phrases: tuple[str, ...]) -> list[str]:
+    # Similar names and greetings let the decoder reject a near miss.
+    alternatives = dict.fromkeys(("hey", "[unk]", *SIMILAR_PHRASES))
+    for phrase in phrases:
+        expected = phrase.lower().split()
+        name = " ".join(expected[1:])
+        alternatives.update(dict.fromkeys((
+            " ".join(expected), name, f"hi {name}", f"hello {name}", f"okay {name}",
+        )))
+    return list(alternatives)
 
-    def __init__(self, verifier: "WakeVerifier", phrase: str) -> None:
-        grammar = [phrase.casefold(), *SLEEP_GRAMMAR]
+
+def _confident_phrase(words: list[dict]) -> bool:
+    return all(word["conf"] >= MIN_WORD_CONFIDENCE for word in words) and all(
+        after["start"] - before["end"] <= MAX_WAKE_WORD_GAP_SECONDS
+        for before, after in pairwise(words)
+    )
+
+
+class SleepCommandListener:
+    """Check the first complete command, requiring a configured wake name."""
+
+    def __init__(
+        self, verifier: "WakeVerifier", confirmed: str | None = None, *,
+        follow_up_phrases: tuple[str, ...] = (),
+    ) -> None:
+        self.phrase = confirmed
+        names = (confirmed,) if confirmed else follow_up_phrases
+        self.greetings = {tuple(name.casefold().split()): name for name in names}
+        alternatives = [confirmed.casefold()] if confirmed else _wake_grammar(names)
+        grammar = list(dict.fromkeys((*alternatives, *SLEEP_GRAMMAR)))
         self.decoder = verifier.recognizer_factory(verifier.model, SAMPLE_RATE, json.dumps(grammar))
         self.decoder.SetWords(True)
-        self.greeting = phrase.casefold().split()
         self.finished = False
 
     def process(self, pcm: bytes) -> bool:
         if self.finished or not self.decoder.AcceptWaveform(pcm):
             return False
         words = json.loads(self.decoder.Result()).get("result", [])
-        # The name was already verified. It may be joined to the command
-        # or end at a separate speech boundary before the ready chime.
-        if self.greeting and [word["word"] for word in words[:len(self.greeting)]] == self.greeting:
-            words = words[len(self.greeting):]
-            self.greeting = []
+        # A follow-up opens on speech alone. It must include a fresh name to
+        # authorize local sleep, even when the last reply used the same voice.
+        for greeting, phrase in self.greetings.items():
+            prefix = words[:len(greeting)]
+            if tuple(word["word"] for word in prefix) != greeting:
+                continue
+            if self.phrase is None and not _confident_phrase(prefix):
+                self.finished = True
+                return False
+            self.phrase = phrase
+            words = words[len(greeting):]
+            self.greetings = {}
+            break
         if not words:
             return False
         # Never reinterpret the end of a longer request as a standalone directive.
         self.finished = True
         return (
-            spoken_sleep_command(" ".join(word["word"] for word in words))
-            and all(word["conf"] >= MIN_WORD_CONFIDENCE for word in words)
-            and all(
-                after["start"] - before["end"] <= MAX_WAKE_WORD_GAP_SECONDS
-                for before, after in pairwise(words)
-            )
+            self.phrase is not None and _confident_phrase(words)
+            and spoken_sleep_command(" ".join(word["word"] for word in words))
         )
 
 
@@ -433,16 +462,9 @@ class WakeVerifier:
     def confirm(
         self, phrases: tuple[str, ...], pcm: bytes, *, trained: bool = False, complete: bool = True
     ) -> WakeCheck:
-        # Let other greetings, similar names, and unknown speech win the
-        # decode. A grammar with just the wake words forces false matches.
         candidates = {tuple(phrase.lower().split()): phrase for phrase in phrases}
-        alternatives = dict.fromkeys(("hey", "[unk]", *SIMILAR_PHRASES))
-        for expected in candidates:
-            name = " ".join(expected[1:])
-            alternatives.update(dict.fromkeys((
-                " ".join(expected), name, f"hi {name}", f"hello {name}", f"okay {name}",
-            )))
-        recognized = self._recognize(pcm, list(alternatives))
+        alternatives = _wake_grammar(phrases)
+        recognized = self._recognize(pcm, alternatives)
         duration = len(pcm) / PCM_BYTES_PER_SECOND
         earliest_end = duration - TRAINED_WAKE_LOOKBACK_SECONDS
         spoken = tuple(word["word"] for word in recognized)
@@ -459,10 +481,7 @@ class WakeVerifier:
                     continue
                 if not complete and duration - words[-1]["end"] < WAKE_FINAL_WORD_MARGIN_SECONDS:
                     continue
-                if any(word["conf"] < MIN_WORD_CONFIDENCE for word in words) or any(
-                    after["start"] - before["end"] > MAX_WAKE_WORD_GAP_SECONDS
-                    for before, after in pairwise(words)
-                ):
+                if not _confident_phrase(words):
                     continue
                 end = min(len(pcm), round(words[-1]["end"] * SAMPLE_RATE) * 2)
                 begin = max(0, round(words[0]["start"] * SAMPLE_RATE) * 2 - COMMAND_PRE_ROLL_BYTES)

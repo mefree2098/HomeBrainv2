@@ -638,7 +638,12 @@ class WakeConversationClient(HomeBrainClient):
                 await self._start_wake_command(pcm)
         else:
             LOGGER.info("Continuing the conversation with %s", phrase)
-            await self._transcribe_pcm(pcm)
+            names = self.verifier.configured_phrases(self.wake_word) if self.wake_word is not None else ()
+            self.sleep_command = (
+                SleepCommandListener(self.verifier, follow_up_phrases=names) if names else None
+            )
+            if not await self._check_sleep_command(pcm):
+                await self._transcribe_pcm(pcm)
 
     def _play_ready_chime(self) -> None:
         sound_file = self.ready_chime_file
@@ -683,10 +688,10 @@ class WakeConversationClient(HomeBrainClient):
             or epoch != self.controller.admit_arrival(stop=False)
         ):
             return True
-        if matched:
-            LOGGER.info("Confirmed go to sleep locally for %s", handler.reply_wake_word)
+        if matched and listener.phrase is not None:
+            LOGGER.info("Confirmed go to sleep locally for %s", listener.phrase)
             handler.command_ready = handler.direct_request = True
-            self._request_voice_motion("sleep", handler.reply_wake_word)
+            self._request_voice_motion("sleep", listener.phrase)
             return True
         return False
 
