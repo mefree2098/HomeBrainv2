@@ -14,7 +14,9 @@ Configure the robot's `supportedWakeWords` with the full phrases through its adm
 
 Launch `homebrain_realtime_conversation` on Reachy. The app checks trained wake detections and short speech windows locally for an exact enabled phrase. It plays a ready chime on confirmation and sends the request to Reachy Conversation's transcription service. Clear light commands and web research requests go directly to HomeBrain after transcription. The matching profile supplies the voice for the Eleven v4 Turbo Text to Dialogue reply. The ElevenLabs API key stays on the hub. The managed app keeps the robot awake while it runs and releases normal control when stopped.
 
-Say a wake phrase and pause for the ready chime, or continue directly into a request. The robot preserves the start of the request when you say both together. After a spoken reply, it accepts a follow-up for six seconds with the same profile. A new confirmed wake phrase selects its own profile. When web research takes time, the robot says “Let me research that” in the current voice.
+While Reachy is awake, say a wake phrase and pause for the ready chime, or continue directly into a request. The robot preserves the start of the request when you say both together. After a spoken reply, it accepts a follow-up for six seconds, or twenty seconds when household recognition is active. When web research takes time, the robot says “Let me research that” in the current voice.
+
+To wake Reachy from voice sleep, wait for the snore to finish, say “Hey Anna” or “Hey Henry” and pause for the greeting. Both local detectors must agree. If the greeting is missed, use “Hey Anna, wake up” or “Hey Henry, wake up.” See [Sleep and wake](../README.md#sleep-and-wake).
 
 Ask another question while the robot is speaking to cut off the current reply and keep the active voice. Say “stop listening” or “shut up” to end the conversation, including during a reply. A fresh wake phrase starts the next turn.
 

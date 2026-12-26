@@ -30,6 +30,7 @@ from .wakeword import WakeWordRuntime
 
 LOGGER = logging.getLogger(__name__)
 MICROPHONE_STALL_SECONDS = 3.0
+SLEEP_DIGITAL_SILENCE_SECONDS = 8.0
 MICROPHONE_RETRY_SECONDS = 10.0
 
 
@@ -1153,9 +1154,14 @@ class HomeBrainClient:
                     await asyncio.sleep(0.01)
                     continue
                 generation = self._audio_recording_generation
-                if not await self._set_audio_recording(True, generation=generation):
-                    await asyncio.sleep(0.01)
-                    continue
+                # Keep permission checks on every frame. Only cross into the
+                # hardware worker when the recording pipeline needs starting.
+                if not self._audio_recording_active:
+                    if not await self._set_audio_recording(True, generation=generation):
+                        await asyncio.sleep(0.01)
+                        continue
+                    if generation != self._audio_recording_generation:
+                        continue
                 sample = get_sample()
                 now = time.monotonic()
                 if recording_generation != generation:
@@ -1168,18 +1174,31 @@ class HomeBrainClient:
                         pcm = float_audio_to_pcm16_mono(sample, input_sample_rate=sample_rate)
                     except AudioFormatError:
                         self.stats["errors"] += 1
-                if pcm:
+                # A halted capture pipeline can keep producing zero-filled
+                # buffers. Still feed silence to the decoder to finish speech.
+                # Try once per outage so a muted input cannot cause a restart loop.
+                digital_silence = (
+                    bool(pcm) and self.controller.sleeping
+                    and self._privacy["wakeWordEnabled"] and not any(pcm)
+                )
+                if pcm and not digital_silence:
                     if recovering:
                         LOGGER.info("Reachy microphone audio resumed")
                         recovering = False
                     last_audio_at = now
-                    await self._on_pcm(pcm)
-                elif now - last_audio_at >= MICROPHONE_STALL_SECONDS and now >= next_recovery_at:
+                missing = not pcm and now - last_audio_at >= MICROPHONE_STALL_SECONDS
+                stuck = (
+                    digital_silence and not recovering
+                    and now - last_audio_at >= SLEEP_DIGITAL_SILENCE_SECONDS
+                )
+                if (missing or stuck) and now >= next_recovery_at:
                     if await self._set_audio_recording(False, generation=generation):
                         LOGGER.warning("Reachy microphone audio stalled. Reopening the SDK capture stream.")
                         self._reset_microphone_audio()
                         recovering = True
                     next_recovery_at = now + MICROPHONE_RETRY_SECONDS
+                elif pcm:
+                    await self._on_pcm(pcm)
                 if self._audio_session is not None and time.monotonic() >= self._audio_session.deadline:
                     await self._finish_audio_session()
                 if not pcm:

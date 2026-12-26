@@ -81,6 +81,21 @@ def test_openwakeword_detection_and_debounce(tmp_path) -> None:
     assert detector.process_pcm(frame)[0].confidence == 0.9
 
 
+def test_one_prediction_is_never_reused_for_another_wake_word(tmp_path) -> None:
+    class Model:
+        def predict(self, _frame):
+            return {"hey_anna": 0.91}
+
+    assets = [
+        WakeWordModelAsset("Hey Ann", "hey-ann", tmp_path / "hey-ann.onnx", 0.55),
+        WakeWordModelAsset("Hey Henry", "hey-henry", tmp_path / "hey-henry.onnx", 0.55),
+        WakeWordModelAsset("Hey Anna", "hey-anna", tmp_path / "hey-anna.onnx", 0.55),
+    ]
+    detector = OpenWakeWordDetector(assets, model_factory=lambda **_kwargs: Model())
+    hits = detector.process_pcm(np.full(FRAME_SAMPLES, 1000, dtype="<i2").tobytes())
+    assert [hit.label for hit in hits] == ["Hey Anna"]
+
+
 def test_detector_advances_the_speech_tail_even_when_the_next_frame_is_quiet(tmp_path) -> None:
     calls = []
 

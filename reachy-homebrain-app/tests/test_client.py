@@ -269,6 +269,40 @@ async def test_a_stalled_microphone_reopens_and_processes_new_frames(config, rob
     assert len(client._pre_roll) == 640
 
 
+@pytest.mark.parametrize("wake_enabled", (True, False))
+async def test_sleep_recovers_zero_buffers_once_only_when_listening(config, robot, monkeypatch, wake_enabled):
+    import asyncio
+    import threading
+
+    monkeypatch.setattr("reachy_homebrain.client.SLEEP_DIGITAL_SILENCE_SECONDS", 0)
+    monkeypatch.setattr("reachy_homebrain.client.MICROPHONE_RETRY_SECONDS", 0)
+    client, _ = make_client(config, robot)
+    client.authenticated.set()
+    client.controller.sleeping = True
+    await client._apply_robot_config({"microphoneEnabled": True, "wakeWordEnabled": wake_enabled})
+    robot.media.calls.clear()
+    stop = threading.Event()
+    samples = iter([[0] * 320] * 5)
+    received = []
+
+    def get_sample():
+        sample = next(samples, None)
+        if sample is None:
+            stop.set()
+            return [0.05] * 320
+        return sample
+
+    async def on_pcm(pcm):
+        received.append(any(pcm))
+
+    monkeypatch.setattr(robot.media, "get_audio_sample", get_sample)
+    monkeypatch.setattr(client, "_on_pcm", on_pcm)
+    await asyncio.wait_for(client._audio_loop(stop), timeout=2.0)
+    assert received[-1]
+    assert robot.media.calls.count(("start_recording", None)) == (2 if wake_enabled else 1)
+    assert not client._audio_recording_active
+
+
 @pytest.mark.asyncio
 async def test_robot_command_result_uses_terminal_status_and_canonical_event(config, robot) -> None:
     client, websocket = make_client(config, robot)

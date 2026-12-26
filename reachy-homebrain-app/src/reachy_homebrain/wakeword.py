@@ -35,8 +35,12 @@ FRAME_SAMPLES = 1_280  # OpenWakeWord's efficient 80 ms unit at 16 kHz.
 SPEECH_TAIL_FRAMES = 5
 FEATURE_MODEL_ORIGIN = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1"
 FEATURE_MODELS = {
-    "melspectrogram.onnx": ("melspec_model_path", "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"),
-    "embedding_model.onnx": ("embedding_model_path", "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"),
+    "melspectrogram.onnx": (
+        "melspec_model_path", "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+    ),
+    "embedding_model.onnx": (
+        "embedding_model_path", "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
+    ),
 }
 MAX_FEATURE_BYTES = 2 * 1024 * 1024
 
@@ -280,7 +284,9 @@ class OpenWakeWordDetector:
             model_factory = Model
         paths = [str(asset.path) for asset in assets]
         try:
-            self.model = model_factory(wakeword_models=paths, inference_framework="onnx", **dict(assets[0].features))
+            self.model = model_factory(
+                wakeword_models=paths, inference_framework="onnx", **dict(assets[0].features)
+            )
         except TypeError:
             self.model = model_factory(wakeword_models=paths)
         except Exception as exc:
@@ -354,13 +360,11 @@ class OpenWakeWordDetector:
         selected: Any = None
         for key, value in predictions.items():
             normalized_key = str(key).lower().replace("-", "_").replace(" ", "_")
-            if normalized_key in normalized_candidates or any(
-                candidate in normalized_key for candidate in normalized_candidates
-            ):
+            # The runtime keys predictions by model filename or class label.
+            # A partial name or a missing output cannot stand in for another voice.
+            if normalized_key in normalized_candidates:
                 selected = value
                 break
-        if selected is None and len(predictions) == 1 and len(normalized_candidates) > 0:
-            selected = next(iter(predictions.values()))
         if isinstance(selected, (list, tuple, np.ndarray)):
             array = np.asarray(selected).reshape(-1)
             selected = array[-1] if array.size else 0.0
