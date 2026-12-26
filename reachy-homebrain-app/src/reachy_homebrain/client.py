@@ -853,6 +853,13 @@ class HomeBrainClient:
             generation=generation,
         )
 
+    def _read_microphone(self, get_sample: Callable[[], Any], generation: int) -> Any:
+        # Serialize a single SDK read with start/stop, including on task cancellation.
+        with self._audio_recording_lock:
+            if generation != self._audio_recording_generation or not self._audio_recording_active:
+                return None
+            return get_sample()
+
     async def _force_physical_privacy_off(self, *, stop_outputs: bool) -> list[Exception]:
         """Attempt every independent OFF adapter even when an earlier adapter fails."""
 
@@ -1154,15 +1161,21 @@ class HomeBrainClient:
                     await asyncio.sleep(0.01)
                     continue
                 generation = self._audio_recording_generation
-                # Keep permission checks on every frame. Only cross into the
-                # hardware worker when the recording pipeline needs starting.
                 if not self._audio_recording_active:
                     if not await self._set_audio_recording(True, generation=generation):
                         await asyncio.sleep(0.01)
                         continue
                     if generation != self._audio_recording_generation:
                         continue
-                sample = get_sample()
+                # The SDK can wait a full 20 ms speech frame for a microphone sample.
+                # Leave the event loop free to receive and schedule speaker audio.
+                sample = await asyncio.to_thread(self._read_microphone, get_sample, generation)
+                if (
+                    generation != self._audio_recording_generation
+                    or not self.authenticated.is_set()
+                    or self.controller.active_motion == "sleep"
+                ):
+                    continue
                 now = time.monotonic()
                 if recording_generation != generation:
                     recording_generation = generation
@@ -1203,8 +1216,6 @@ class HomeBrainClient:
                     await self._finish_audio_session()
                 if not pcm:
                     await asyncio.sleep(0.01)
-                else:
-                    await asyncio.sleep(0)
         finally:
             if self._audio_session is not None and self.authenticated.is_set():
                 with contextlib.suppress(Exception):

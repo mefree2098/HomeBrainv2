@@ -244,6 +244,44 @@ async def test_microphone_runtime_gate_starts_stops_and_clears_preroll(config, r
 
 
 @pytest.mark.asyncio
+async def test_blocked_microphone_leaves_playback_free_and_discards_a_revoked_read(
+    config, robot, monkeypatch,
+):
+    import asyncio
+    import threading
+
+    client, _ = make_client(config, robot)
+    client.authenticated.set()
+    client._privacy["microphoneEnabled"] = True
+    stop = threading.Event()
+    loop = asyncio.get_running_loop()
+    reading = asyncio.Event()
+    playback = threading.Event()
+    received = []
+
+    def get_sample():
+        loop.call_soon_threadsafe(reading.set)
+        assert playback.wait(1), "Microphone blocked the playback loop"
+        stop.set()
+        return [0.05] * 320
+
+    async def on_pcm(pcm):
+        received.append(pcm)
+
+    monkeypatch.setattr(robot.media, "get_audio_sample", get_sample)
+    monkeypatch.setattr(client, "_on_pcm", on_pcm)
+    task = asyncio.create_task(client._audio_loop(stop))
+    try:
+        await asyncio.wait_for(reading.wait(), 2)
+        client._disable_software_privacy()
+    finally:
+        playback.set()
+        await asyncio.wait_for(task, 2)
+    assert received == []
+    assert not client._audio_recording_active
+
+
+@pytest.mark.asyncio
 async def test_a_stalled_microphone_reopens_and_processes_new_frames(config, robot, monkeypatch) -> None:
     import asyncio
     import threading
