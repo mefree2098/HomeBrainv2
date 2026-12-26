@@ -39,14 +39,21 @@ After confirming the name, Reachy checks the full command locally at the end of
 speech, so a missing final transcript doesn't prevent sleep.
 Use the full phrase even just after a reply to enable this local check.
 Reachy plays its native sleep animation, snores for two seconds, and pauses face
-tracking, idle movement, and conversation. After the snore, the companion listens
-locally for a configured name followed by “wake up.” You can pause for up to four
-seconds after the name. The name alone leaves Reachy asleep.
+tracking, idle movement, and conversation. After the snore, say **“Hey Anna”**
+or **“Hey Henry”** and pause. Reachy wakes when the trained detector and local
+speech recognizer agree on the same complete greeting. Wait for the robot
+to respond before giving a request.
+
+If the short greeting is missed, say **“Hey Anna, wake up”** or
+**“Hey Henry, wake up.”** The local speech recognizer can confirm the full
+command even if the trained detector missed the name. You can pause for up to
+four seconds between the greeting and “wake up.” Saying “wake up” by itself
+doesn't select a voice. Sleep checks stay on the robot.
 If the app restarts while Reachy is in the sleep pose with its motors disabled,
 it resumes listening locally without repeating the animation or snore.
 
-Say “Hey Anna, wake up” or “Hey Henry, wake up” to run the wake animation and hear
-the selected voice. Tracking and idle motion resume according to the current settings.
+Once awake, Reachy greets you in the selected voice. Tracking and idle motion
+resume according to the current settings.
 Voice wake requires microphone and wake-word access. The **Wake** button on the
 HomeBrain Reachy Mini page also works with the microphone off.
 
@@ -80,7 +87,9 @@ every operation except stop until a later physical OFF retry succeeds.
 
 Prerequisites:
 
-- The stock Reachy Mini SDK 1.15.1 in the official app environment.
+- The bundled installer pins the stock Reachy Mini SDK to 1.15.1. If a paired
+  robot already runs SDK 1.16.0, use the managed companion update in HomeBrain.
+  It keeps the robot's existing SDK and audio dependencies in place.
 - The official shared app interpreter at `/venvs/apps_venv/bin/python3` (the default).
 - A reachable HTTPS HomeBrain URL and one temporary registration or claim credential.
 
@@ -271,7 +280,7 @@ clear space before unattended use.
 
 ## Troubleshooting
 
-- **App cannot start:** verify the stock SDK is 1.15.1, the official app environment exists, and
+- **App cannot start:** verify the stock SDK and the official app environment are available and
   `homebrain-reachy --check-config` succeeds.
 - **Authentication fails:** reissue onboarding in HomeBrain and rerun `install.sh` with the
   new one-time credential. Never place a device token on the command line.

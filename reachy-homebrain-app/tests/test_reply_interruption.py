@@ -10,12 +10,15 @@ from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.conversation.wake import (
     MAX_INTERRUPTION_BYTES,
     PCM_BYTES_PER_SECOND,
+    SLEEP_QUIET_BYTES,
+    TRAINED_TAIL_BYTES,
     SleepCommandListener,
     WakeCheck,
     WakeVerifier,
     spoken_sleep_command,
     spoken_stop_command,
 )
+from reachy_homebrain.wakeword import WakeWordDetection
 
 
 def test_only_explicit_sleep_requests_are_commands():
@@ -161,6 +164,75 @@ def test_sleep_uses_local_speech_boundaries_even_in_continuous_noise(sleep_verif
     assert verifier.process_sleep(loud, detector) == expected
     verifier.recognizer_factory.assert_called_once()
     assert detector.process_pcm.call_count == decoder.AcceptWaveform.call_count == 7
+
+
+@pytest.mark.parametrize("phrase", ("Hey Anna", "Hey Henry"))
+def test_sleep_confirms_short_greeting_after_quiet_tail_once(sleep_verifier, phrase):
+    verifier, detector = sleep_verifier
+    decoder = verifier.recognizer_factory.return_value
+    decoder.AcceptWaveform.return_value = False
+    decoder.FinalResult.return_value = sleep_result(phrase.lower())
+    detector.process_pcm.side_effect = [[WakeWordDetection(phrase, 0.89)], [], [], []]
+    assert verifier.process_sleep(b"\x00\x04" * 8000, detector) is None
+    assert verifier.process_sleep(bytes(SLEEP_QUIET_BYTES - 2), detector) is None
+    decoder.FinalResult.assert_not_called()
+    assert verifier.process_sleep(bytes(2), detector) == phrase
+    assert verifier.process_sleep(bytes(SLEEP_QUIET_BYTES), detector) is None
+    decoder.FinalResult.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("heard", "expected"),
+    [
+        ("hey anna", "Hey Anna"),
+        ("hey henry", None),
+        ("hi anna", None),
+        ("hey hannah", None),
+        ("hey anna don't wake up", None),
+        ("hey anna wake up the kids", None),
+        ("hey anna turn on the lights", None),
+        ("she said hey anna", None),
+        ("[unk]", None),
+    ],
+)
+def test_sleep_requires_the_same_complete_greeting_in_noise(sleep_verifier, heard, expected):
+    verifier, detector = sleep_verifier
+    decoder = verifier.recognizer_factory.return_value
+    decoder.AcceptWaveform.side_effect = [False, True, True]
+    decoder.Result.return_value = sleep_result(heard)
+    detector.process_pcm.side_effect = [[WakeWordDetection("Hey Anna", 0.98)], [], []]
+    loud = b"\x00\x20" * 8000
+    assert verifier.process_sleep(loud, detector) is None
+    assert verifier.process_sleep(loud, detector) == expected
+    decoder.Result.return_value = sleep_result("hey anna", start=1)
+    assert verifier.process_sleep(loud, detector) is None
+    decoder.FinalResult.assert_not_called()
+
+
+def test_sleep_expires_old_predictions_and_resets_on_model_change(sleep_verifier):
+    verifier, detector = sleep_verifier
+    decoder = verifier.recognizer_factory.return_value
+    decoder.AcceptWaveform.side_effect = [False, True, False, True]
+    decoder.Result.side_effect = [sleep_result("hey anna", start=1.5), sleep_result("hey anna")]
+    detection = [WakeWordDetection("Hey Anna", 0.98)]
+    detector.process_pcm.side_effect = [detection, [], detection, []]
+    loud = b"\x00\x20" * 8000
+    assert verifier.process_sleep(loud, detector) is None
+    assert verifier.process_sleep(loud * 3, detector) is None
+    assert verifier.process_sleep(loud, detector) is None
+    detector.health.return_value = {"models": ["Hey Anna"]}
+    assert verifier.process_sleep(loud, detector) is None
+
+
+@pytest.mark.parametrize("gap_index", (1, 2, 3))
+def test_sleep_rejects_disconnected_words_even_in_one_result(sleep_verifier, gap_index):
+    verifier, detector = sleep_verifier
+    result = json.loads(sleep_result("hey anna wake up"))
+    for word in result["result"][gap_index:]:
+        word["start"] += 5.0
+        word["end"] += 5.0
+    verifier.recognizer_factory.return_value.Result.return_value = json.dumps(result)
+    assert verifier.process_sleep(bytes(640), detector) is None
 
 
 @pytest.mark.parametrize(
@@ -350,6 +422,32 @@ def test_wake_probes_preserve_audio_when_a_confirmation_is_still_running():
     assert len(probes) == 2
     assert all(not probe.complete and not probe.trained for probe in probes)
     assert probes[1].audio.startswith(probes[0].audio)
+
+
+def test_fast_trained_probe_cannot_confirm_the_wrong_voice(sleep_verifier):
+    verifier, detector = sleep_verifier
+    verifier.recent_levels = deque(maxlen=32)
+    detector.process_pcm.side_effect = [[WakeWordDetection("Hey Anna", 0.87)], [], [], []]
+    assert verifier.process(b"\x00\x04" * 8000, detector) is None
+    assert verifier.process(bytes(TRAINED_TAIL_BYTES - 2), detector) is None
+    candidate = verifier.process(bytes(2), detector)
+    assert candidate.trained and candidate.phrases == ("Hey Anna",)
+    assert len(candidate.audio) == PCM_BYTES_PER_SECOND // 2 + TRAINED_TAIL_BYTES
+    verifier._recognize = lambda *_: json.loads(sleep_result("hey henry"))["result"]
+    assert not verifier.confirm(candidate.phrases, candidate.audio, trained=True).phrase
+    final = verifier.process(bytes(4800), detector)
+    assert final.complete and final.phrases == candidate.phrases
+
+
+def test_unassisted_wake_needs_stronger_speech_and_trained_wake_rejects_quotes(sleep_verifier):
+    verifier, _ = sleep_verifier
+    phrases = ("Hey Anna",)
+    audio = bytes(PCM_BYTES_PER_SECOND)
+    verifier._recognize = lambda *_: json.loads(sleep_result("hey anna", confidence=0.83))["result"]
+    assert verifier.confirm(phrases, audio).phrase is None
+    assert verifier.confirm(phrases, audio, trained=True).phrase == "Hey Anna"
+    verifier._recognize = lambda *_: json.loads(sleep_result("i said hey anna"))["result"]
+    assert verifier.confirm(phrases, audio, trained=True).phrase is None
 
 
 @pytest.mark.parametrize("name", ("anna", "henry"))

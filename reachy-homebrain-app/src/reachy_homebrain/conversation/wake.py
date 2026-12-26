@@ -13,13 +13,14 @@ from typing import NamedTuple
 import numpy as np
 
 from reachy_homebrain.audio import PcmRingBuffer
-from reachy_homebrain.wakeword import WakeWordRuntime
+from reachy_homebrain.wakeword import WakeWordDetection, WakeWordRuntime
 
 SAMPLE_RATE = 16000
 PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
-PRE_ROLL_BYTES = int(1.8 * PCM_BYTES_PER_SECOND)
-TAIL_BYTES = int(0.50 * PCM_BYTES_PER_SECOND)
+WAKE_HISTORY_BYTES = int(2.3 * PCM_BYTES_PER_SECOND)
+TRAINED_TAIL_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 SILENCE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
+SLEEP_QUIET_BYTES = int(0.42 * PCM_BYTES_PER_SECOND)
 WAKE_UP_PAUSE_SECONDS = 4.0
 WAKE_UP_COMMANDS = ("wake up", "please wake up", "wake up please", "could you wake up", "can you wake up")
 SLEEP_GRAMMAR = (
@@ -33,6 +34,7 @@ SLEEP_GRAMMAR = (
 MIN_VOICE_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MIN_RMS = 0.004
 MIN_WORD_CONFIDENCE = 0.75
+MIN_UNASSISTED_CONFIDENCE = 0.90
 MIN_STOP_WORD_CONFIDENCE = 0.80
 MIN_FOCUSED_STOP_WORD_CONFIDENCE = 0.65
 STOP_FINAL_WORD_MARGIN_SECONDS = 0.18
@@ -43,6 +45,7 @@ MAX_INTERRUPTION_BYTES = int(2.2 * PCM_BYTES_PER_SECOND)
 MIN_INTERRUPTION_VOICE_BYTES = int(0.28 * PCM_BYTES_PER_SECOND)
 INTERRUPTION_RECHECK_BYTES = int(0.45 * PCM_BYTES_PER_SECOND)
 WAKE_PROBE_BYTES = int(0.70 * PCM_BYTES_PER_SECOND)
+WAKE_RECHECK_BYTES = int(0.40 * PCM_BYTES_PER_SECOND)
 WAKE_FINAL_WORD_MARGIN_SECONDS = 0.12
 COMMAND_PRE_ROLL_BYTES = int(0.12 * PCM_BYTES_PER_SECOND)
 TRAINED_WAKE_LOOKBACK_SECONDS = 1.2
@@ -52,7 +55,7 @@ LOGGER = logging.getLogger(__name__)
 SIMILAR_PHRASES = (
     "hey anna", "hey henry", "hey hannah", "hey ann", "hey andrew",
     "hey anthony", "hey emma", "hey on a", "hey harry", "hey heather",
-    "hey terry", "hey harvey", "hey hank",
+    "hey terry", "hey harvey", "hey hank", "hey there", "hey andy", "hey ann marie",
 )
 STOP_DIRECTIVES = ("stop talking", "stop speaking", "stop listening", "shut up", "be quiet")
 STOP_PHRASE = "(?:stop|" + "|".join(STOP_DIRECTIVES) + ")"
@@ -131,8 +134,22 @@ def _wake_grammar(phrases: tuple[str, ...]) -> list[str]:
     return list(alternatives)
 
 
-def _confident_phrase(words: list[dict]) -> bool:
-    return all(word["conf"] >= MIN_WORD_CONFIDENCE for word in words) and all(
+def _request_grammar(phrases: tuple[str, ...], trained: bool) -> list[str]:
+    # Include common transitions from a name straight into a request. Give
+    # similar greetings the same transitions when there's no trained hit.
+    # The full command still goes to the ordinary speech transcriber.
+    alternatives = _wake_grammar(phrases)
+    greetings = phrases if trained else (
+        *phrases, "hey hannah", "hey emma", "hey harry", "hey there", "hey andy",
+    )
+    for greeting in greetings:
+        for first in ("turn", "what", "can", "go", "wake", "please", "could"):
+            alternatives.append(f"{greeting.casefold()} {first}")
+    return alternatives
+
+
+def _confident_phrase(words: list[dict], minimum: float = MIN_WORD_CONFIDENCE) -> bool:
+    return all(word["conf"] >= minimum for word in words) and all(
         after["start"] - before["end"] <= MAX_WAKE_WORD_GAP_SECONDS
         for before, after in pairwise(words)
     )
@@ -194,37 +211,77 @@ class SleepListener:
         }
         # Similar names and competing requests keep the grammar from forcing a match.
         grammar = [
-            "[unk]", *SIMILAR_PHRASES, *WAKE_UP_COMMANDS, "don't wake up", "do not wake up",
+            *_wake_grammar(phrases), *WAKE_UP_COMMANDS, "don't wake up", "do not wake up",
             "wake up the kids", "wake up at five", "what's up", "get up", "wait up",
             "go to sleep", "turn on the lights", "are you awake",
             *self.commands,
+            # Include the transition from a name to a negation. Otherwise the
+            # decoder can drop a quiet "don't" between the name and "wake up".
+            *(f"{name} {suffix}" for name in self.names for suffix in ("don't wake up", "do not wake up")),
+            "hey hannah wake up", "hey harry wake up", "hey emma wake up",
         ]
         self.decoder = recognizer_factory(model, SAMPLE_RATE, json.dumps(grammar))
         self.decoder.SetWords(True)
         self.pending: tuple[str, float] | None = None
+        self.audio_bytes = 0
+        self.detected_at: dict[str, float] = {}
+        self.quiet_bytes = 0
 
-    def process(self, pcm: bytes) -> str | None:
-        # Use the recognizer's speech boundaries. A fan or music can keep a
-        # microphone above a fixed volume threshold for the entire request.
-        if not self.decoder.AcceptWaveform(pcm):
+    def process(self, pcm: bytes, detections: list[WakeWordDetection]) -> str | None:
+        self.audio_bytes += len(pcm)
+        now = self.audio_bytes / PCM_BYTES_PER_SECOND
+        for detection in detections:
+            if detection.label in self.phrases:
+                self.detected_at[detection.label] = now
+
+        # A brief quiet tail after a trained hit can finish a short greeting
+        # sooner. In noise, let the streaming decoder find its own endpoint.
+        if self.detected_at and now - max(self.detected_at.values()) <= TRAINED_WAKE_LOOKBACK_SECONDS:
+            samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+            quiet = np.mean(samples * samples) < (MIN_RMS * 32768) ** 2
+            self.quiet_bytes = self.quiet_bytes + len(pcm) if quiet else 0
+        else:
+            self.quiet_bytes = 0
+        if self.decoder.AcceptWaveform(pcm):
+            result = self.decoder.Result()
+        elif self.quiet_bytes >= SLEEP_QUIET_BYTES:
+            result = self.decoder.FinalResult()
+        else:
             return None
-        words = json.loads(self.decoder.Result()).get("result", [])
+        self.quiet_bytes = 0
+        words = json.loads(result).get("result", [])
         if not words:
             return None
         pending, self.pending = self.pending, None
-        if any(word["conf"] < MIN_WORD_CONFIDENCE for word in words):
-            return None
+        hits, self.detected_at = self.detected_at, {}
         spoken = " ".join(word["word"] for word in words)
-        if spoken in self.names:
-            # Vosk word times stay relative to this stream across Result() calls.
-            self.pending = self.names[spoken], words[-1]["end"]
+        if spoken in self.names and _confident_phrase(words):
+            phrase = self.names[spoken]
+            end = words[-1]["end"]
+            # Compare audio times, not wall time. Backlogged or stale predictions
+            # must never validate a later utterance, even for the same name.
+            hit = hits.get(phrase)
+            if hit is not None and -0.4 <= hit - end <= 0.55 and 0 <= now - end <= 1.5:
+                LOGGER.info("Sleep listener confirmed a standalone wake phrase with both local models")
+                return phrase
+            self.pending = phrase, end
             LOGGER.info("Sleep listener heard a configured name and is waiting for the wake command")
             return None
-        if spoken in WAKE_UP_COMMANDS and pending is not None:
+        if spoken in WAKE_UP_COMMANDS and pending is not None and _confident_phrase(words):
             phrase, end = pending
             if 0 <= words[0]["start"] - end <= WAKE_UP_PAUSE_SECONDS:
                 return phrase
-        return self.commands.get(spoken)
+        phrase = self.commands.get(spoken)
+        if phrase:
+            split = len(phrase.split())
+            gap = words[split]["start"] - words[split - 1]["end"]
+            if (
+                0 <= gap <= WAKE_UP_PAUSE_SECONDS
+                and _confident_phrase(words[:split])
+                and _confident_phrase(words[split:])
+            ):
+                return phrase
+        return None
 
 
 class WakeVerifier:
@@ -241,21 +298,21 @@ class WakeVerifier:
         self.interruption_lock = Lock()
         self.interruption_bytes = 0
         self._recognize(bytes(PCM_BYTES_PER_SECOND // 4))
-        self.history = PcmRingBuffer(PRE_ROLL_BYTES + TAIL_BYTES)
+        self.history = PcmRingBuffer(WAKE_HISTORY_BYTES)
         self.recent_levels: deque[float] = deque(maxlen=32)
         self.reset()
 
     def reset(self) -> None:
         self.history.clear()
         self.sleep_listener: SleepListener | None = None
-        self.tail_bytes_left = 0
+        self.trained_age_bytes = 0
         self.voiced_bytes = 0
         self.silence_bytes = 0
         self.segment_bytes = 0
         self.interruption_probe_bytes = 0
         self.wake_probe_bytes = 0
         self.wake_window_complete = False
-        self.trained_wake_ready = False
+        self.trained_phrases: tuple[str, ...] = ()
 
     def _voice_window_complete(self, pcm: bytes, threshold: float | None = None) -> bool:
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
@@ -296,35 +353,42 @@ class WakeVerifier:
         self.wake_probe_bytes += len(pcm)
         complete = self._voice_window_complete(pcm) or self.wake_window_complete
         detections = detector.process_pcm(pcm)
-        if self.tail_bytes_left:
-            self.tail_bytes_left = max(0, self.tail_bytes_left - len(pcm))
-            self.trained_wake_ready = not self.tail_bytes_left
-        elif detections and not self.trained_wake_ready:
-            self.tail_bytes_left = TAIL_BYTES
+        if self.trained_phrases:
+            self.trained_age_bytes += len(pcm)
+            if self.trained_age_bytes > TRAINED_WAKE_LOOKBACK_SECONDS * PCM_BYTES_PER_SECOND:
+                self.trained_phrases = ()
+        if detections:
+            configured = self.configured_phrases(detector)
+            matches = tuple(hit.label for hit in detections if hit.label in configured)
+            if matches:
+                self.trained_phrases = matches
+                self.trained_age_bytes = 0
         if not allow_candidate:
             self.wake_window_complete = complete
             return None
 
-        trained = self.trained_wake_ready
+        trained = bool(self.trained_phrases)
+        if trained and self.trained_age_bytes < TRAINED_TAIL_BYTES and not complete:
+            return None
+        first_trained_probe = trained and self.trained_age_bytes < self.wake_probe_bytes
         early = (
             self.voiced_bytes >= MIN_VOICE_BYTES and self.segment_bytes >= WAKE_PROBE_BYTES
-            and self.wake_probe_bytes >= WAKE_PROBE_BYTES
+            and self.wake_probe_bytes >= WAKE_RECHECK_BYTES
         )
-        if not (trained or complete or early):
+        if not (first_trained_probe or complete or early):
             return None
 
         audio = self.history.snapshot()
         beginning_available = self.segment_bytes <= len(audio)
         self.wake_probe_bytes = 0
         self.wake_window_complete = False
-        self.trained_wake_ready = False
+        # A trained hit may only confirm its own label, including on a later
+        # probe of the same utterance. Speech alone must start at its beginning.
+        phrases = self.trained_phrases
+        if not trained and beginning_available:
+            phrases = self.configured_phrases(detector)
         if complete:
-            if self.tail_bytes_left:
-                self.voiced_bytes = self.segment_bytes = 0
-            else:
-                self.reset()
-        # A spoken fallback must begin at the start of the captured utterance.
-        phrases = self.configured_phrases(detector) if trained or beginning_available else ()
+            self.reset()
         return WakeCandidate(phrases, audio, trained, complete) if phrases else None
 
     @staticmethod
@@ -336,7 +400,9 @@ class WakeVerifier:
 
     def process_sleep(self, pcm: bytes, detector: WakeWordRuntime) -> str | None:
         """Keep only the local wake recognizers active during sleep."""
-        detector.process_pcm(pcm)
+        if not pcm:
+            return None
+        detections = detector.process_pcm(pcm)
         phrases = self.configured_phrases(detector)
         if not phrases:
             self.sleep_listener = None
@@ -345,7 +411,7 @@ class WakeVerifier:
         if listener is None or listener.phrases != phrases:
             listener = SleepListener(self.recognizer_factory, self.model, phrases)
             self.sleep_listener = listener
-        return listener.process(pcm)
+        return listener.process(pcm, detections)
 
     def interruption_candidate(
         self, pcm: bytes, threshold: float, *, allow_candidate: bool = True,
@@ -463,10 +529,11 @@ class WakeVerifier:
         self, phrases: tuple[str, ...], pcm: bytes, *, trained: bool = False, complete: bool = True
     ) -> WakeCheck:
         candidates = {tuple(phrase.lower().split()): phrase for phrase in phrases}
-        alternatives = _wake_grammar(phrases)
+        alternatives = _request_grammar(phrases, trained)
         recognized = self._recognize(pcm, alternatives)
         duration = len(pcm) / PCM_BYTES_PER_SECOND
         earliest_end = duration - TRAINED_WAKE_LOOKBACK_SECONDS
+        minimum = MIN_WORD_CONFIDENCE if trained else MIN_UNASSISTED_CONFIDENCE
         spoken = tuple(word["word"] for word in recognized)
         # Trained detections can follow unrelated speech already in the local pre-roll.
         # Keep the speech-only backup limited to the start of its captured utterance.
@@ -477,11 +544,13 @@ class WakeVerifier:
                 if spoken[start:end_word] != expected:
                     continue
                 words = recognized[start:end_word]
+                if start and words[0]["start"] - recognized[start - 1]["end"] < 0.25:
+                    continue
                 if trained and words[-1]["end"] < earliest_end:
                     continue
                 if not complete and duration - words[-1]["end"] < WAKE_FINAL_WORD_MARGIN_SECONDS:
                     continue
-                if not _confident_phrase(words):
+                if not _confident_phrase(words, minimum):
                     continue
                 end = min(len(pcm), round(words[-1]["end"] * SAMPLE_RATE) * 2)
                 begin = max(0, round(words[0]["start"] * SAMPLE_RATE) * 2 - COMMAND_PRE_ROLL_BYTES)
