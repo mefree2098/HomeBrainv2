@@ -392,12 +392,17 @@ class WakeConversationClient(HomeBrainClient):
             await asyncio.sleep(2)
 
     def _disable_software_privacy(self) -> None:
+        self._invalidate_voice_turn()
+        super()._disable_software_privacy()
+
+    def _invalidate_voice_turn(self) -> None:
+        # The stock player checks this epoch between chunks, even within a single greeting.
         self.handler.end_turn()
         self.handler.playback_epoch += 1
         self.handler.playback_pending_frames = 0
+        self.handler.playback_until = 0.0
         self.rearm_at = time.monotonic() + ECHO_TAIL_SECONDS
         self._clear_wake_history()
-        super()._disable_software_privacy()
 
     def _clear_wake_history(self) -> None:
         for sample in (self.identity_capture, self.private_capture):
@@ -451,20 +456,39 @@ class WakeConversationClient(HomeBrainClient):
         self._admit_robot_command(message)
         generation = self._audio_recording_generation
 
-        async def run() -> None:
-            if not self._accept_wake() or generation != self._audio_recording_generation:
-                return
-            result = await self._execute_robot_command(message, action)
-            if (
-                action == "wake" and result.get("success") and self._accept_wake()
-                and generation == self._audio_recording_generation and not self.controller.sleeping
+        def still_current() -> bool:
+            return (
+                self._accept_wake() and generation == self._audio_recording_generation
                 and message["_homebrainArrivalEpoch"] == self.controller.admit_arrival(stop=False)
-            ):
-                self.stats["wakeWordsDetected"] += 1
-                self.command_threshold = self.verifier.command_threshold()
-                self.capture_reported = True
-                self.reply_deadline = time.monotonic() + REPLY_TIMEOUT_SECONDS
-                self.handler.greet_after_wake(phrase)
+            )
+
+        async def run() -> None:
+            if not still_current():
+                return
+            awake = asyncio.Event()
+            greeting = None
+            if action == "wake":
+                greeting = asyncio.create_task(
+                    self.handler.queue_wake_greeting(phrase, awake, still_current),
+                    name="reachy-wake-greeting",
+                )
+            try:
+                result = await self._execute_robot_command(message, action)
+                if (
+                    greeting is not None and result.get("success")
+                    and still_current() and not self.controller.sleeping
+                ):
+                    self.stats["wakeWordsDetected"] += 1
+                    self.command_threshold = self.verifier.command_threshold()
+                    self.capture_reported = True
+                    self.reply_deadline = time.monotonic() + REPLY_TIMEOUT_SECONDS
+                    self.handler.greet_after_wake(phrase, greeting)
+                    awake.set()
+            finally:
+                # After a successful wake the normal turn owns cancellation (stop, privacy, sleep).
+                if greeting is not None and not awake.is_set():
+                    greeting.cancel()
+                    await asyncio.gather(greeting, return_exceptions=True)
             LOGGER.info("Voice %s command %s", action, result.get("status"))
             await self._report_robot_command(result, local=True)
 
@@ -473,8 +497,8 @@ class WakeConversationClient(HomeBrainClient):
         task.add_done_callback(self._message_task_done)
 
     async def _execute_robot_command(self, message: dict, action: str) -> dict:
-        if action == "stop" and self.controller.sleeping:
-            self._clear_wake_history()
+        if action == "stop":
+            self._invalidate_voice_turn()
         if action not in {"sleep", "wake"}:
             return await super()._execute_robot_command(message, action)
         if "_homebrainArrivalEpoch" not in message:

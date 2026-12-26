@@ -52,8 +52,9 @@ doesn't select a voice. Sleep checks stay on the robot.
 If the app restarts while Reachy is in the sleep pose with its motors disabled,
 it resumes listening locally without repeating the animation or snore.
 
-Once awake, Reachy greets you in the selected voice. Tracking and idle motion
-resume according to the current settings.
+Reachy prepares the short greeting in the selected voice during the wake movement
+and plays it once the motion succeeds and the full clip is ready. Other replies
+continue to stream. Tracking and idle motion resume according to the current settings.
 Voice wake requires microphone and wake-word access. The **Wake** button on the
 HomeBrain Reachy Mini page also works with the microphone off.
 

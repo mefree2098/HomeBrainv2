@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from contextvars import ContextVar
 from pathlib import Path
@@ -24,6 +24,7 @@ LOGGER = logging.getLogger(__name__)
 CONFIG_PATH = Path.home() / ".config" / "homebrain-reachy" / "config.json"
 SAMPLE_RATE = 16000
 FRAME_BYTES = 640
+MAX_GREETING_SAMPLES = 6 * SAMPLE_RATE
 SPEECH_TIMEOUT_SECONDS = 180
 RESEARCH_ACK = "Let me research that."
 LOCAL_REPLY = ContextVar("homebrain_local_reply", default=False)
@@ -277,11 +278,38 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         if self.research_ack is not None:
             self.research_ack.cancel()
 
-    def greet_after_wake(self, wake_word: str) -> None:
+    async def queue_wake_greeting(
+        self, wake_word: str, awake: asyncio.Event, can_play: Callable[[], bool]
+    ) -> None:
+        """Fetch during the wake animation, then submit the complete short clip to the stock player."""
+        greeting = "At your service." if wake_word.casefold() == "hey henry" else "I'm awake! What's up?"
+        frames = []
+        samples = 0
+        try:
+            async with asyncio.timeout(8):
+                async for frame in reply_frames(greeting, wake_word, self.deps.homebrain_config):
+                    samples += frame.size
+                    if samples > MAX_GREETING_SAMPLES:
+                        raise ValueError("Wake greeting exceeded its duration limit")
+                    frames.append(frame)
+            if not samples:
+                raise ValueError("Empty wake greeting")
+        except (aiohttp.ClientError, TimeoutError, OSError, ValueError) as error:
+            LOGGER.warning("Wake greeting unavailable: %s", type(error).__name__)
+            return
+
+        await awake.wait()
+        if not can_play() or self.reply_task is not asyncio.current_task():
+            return
+        self.playback_texts.append(greeting.casefold())
+        await self.output_queue.put_reply(np.concatenate(frames))
+        self.reply_started_at = time.monotonic()
+        LOGGER.info("Queued complete wake greeting (%d ms)", samples * 1000 // SAMPLE_RATE)
+
+    def greet_after_wake(self, wake_word: str, greeting: asyncio.Task[None]) -> None:
         self.begin_turn(wake_word)
         self.command_ready = self.direct_request = True
-        greeting = "At your service." if wake_word.casefold() == "hey henry" else "I'm awake! What's up?"
-        super()._speak_reply(greeting)
+        self.reply_task = greeting
 
     def _start_research_ack(self) -> None:
         if self.command_ready and self.reply_wake_word is not None and self.research_ack is None:
