@@ -54,7 +54,7 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^9.12.2",
     "mqtt": "^5.15.2",
-    "node-forge": "^1.4.4",
+    "node-forge": "^1.5.0",
     "openai": "^7.8.0",
     "parse5": "8.1.1",
     "pdfjs-dist": "6.5.438",
