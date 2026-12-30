@@ -1455,3 +1455,33 @@ test('background companion update errors log untrusted device identifiers as str
     { deviceId: untrustedDeviceId, error: 'activation-%s-failed' }
   ]]);
 });
+
+test('duplicate state reports refresh liveness but only stream changes and minute heartbeats', async (t) => {
+  const { service, device } = connectedService();
+  const stream = require('../services/eventStreamService');
+  const publish = t.mock.method(stream, 'publishSafe', async () => ({}));
+  const mirror = t.mock.method(service, 'upsertMirroredDevice');
+  const report = (awake) => service.handleRobotState(DEVICE_ID, { state: { awake } });
+  await report(true);
+  await report(true);
+  assert.equal(device.saves, 2);
+  assert.equal(mirror.mock.callCount(), 2);
+  assert.equal(publish.mock.callCount(), 1);
+  await report(false);
+  await report(true);
+  assert.equal(publish.mock.callCount(), 3);
+  service.lastStateEvents.get(DEVICE_ID).at -= 60_000;
+  await report(true);
+  assert.equal(publish.mock.callCount(), 4);
+  device.settings.reachy.state.awake = false;
+  await report(true);
+  assert.equal(publish.mock.callCount(), 5);
+});
+
+test('a failed state publication is retried on the next identical report', async (t) => {
+  const { service } = connectedService();
+  const publish = t.mock.method(require('../services/eventStreamService'), 'publishSafe', async () => null);
+  await service.handleRobotState(DEVICE_ID, { awake: true });
+  await service.handleRobotState(DEVICE_ID, { awake: true });
+  assert.equal(publish.mock.callCount(), 2);
+});
