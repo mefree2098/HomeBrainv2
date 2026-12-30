@@ -61,7 +61,7 @@
     "q": "file:vendor/q-native-compat/q-1.5.2.tgz",
     "serialport": "^13.0.0",
     "tough-cookie": "^6.0.1",
-    "ws": "^8.23.1",
+    "ws": "^8.23.2",
     "yazl": "^3.3.1",
     "zigbee-herdsman": "^10.9.1",
     "zigbee-herdsman-converters": "^26.103.0",
