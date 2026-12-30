@@ -851,6 +851,7 @@ class ReachyMiniService {
     this.commandResults = new Map();
     this.pendingStopPreemptions = new Map();
     this.robotEventDebounce = new Map();
+    this.lastStateEvents = new Map();
     this.updateOperations = new Map();
     this.updateRequests = new Set();
     this.pendingAppManagement = new Map();
@@ -1681,6 +1682,7 @@ class ReachyMiniService {
   }
 
   async handleConnected(deviceId, deviceInfo = {}) {
+    this.lastStateEvents.delete(String(deviceId));
     let device = await this.getRobot(deviceId);
     device = await this.bindRobotUnitIdentity(device, deviceInfo.unitId, { required: true });
     const reachy = getReachySettings(device);
@@ -2022,6 +2024,7 @@ class ReachyMiniService {
   }
 
   async handleDisconnected(deviceId) {
+    this.lastStateEvents.delete(String(deviceId));
     this.failPendingCommandsForDevice(deviceId);
     let device;
     try {
@@ -2188,12 +2191,26 @@ class ReachyMiniService {
     device.markModified?.('settings');
     await device.save();
     await this.upsertMirroredDevice(device, { online: true, state: nextState });
+    // Keep liveness and the mirror current on every report. Only coalesce
+    // identical stream entries, with a heartbeat at least once per minute.
+    const key = String(deviceId);
+    const previous = this.lastStateEvents.get(key);
+    const now = Date.now();
+    const signature = crypto.createHash('sha256').update(JSON.stringify(state)).digest('hex');
+    if (previous?.signature === signature && now >= previous.at && now - previous.at < 60_000
+        && Object.entries(state).every(([field, value]) => reachy.state?.[field] === value)) {
+      return state;
+    }
+    const entry = { signature, at: now };
+    this.lastStateEvents.set(key, entry);
     void eventStreamService.publishSafe({
       type: 'reachy.state_updated',
       source: REACHY_DEVICE_SOURCE,
       category: 'robot',
       payload: { deviceId, state },
       tags: ['reachy', 'state']
+    }).then((event) => {
+      if (!event && this.lastStateEvents.get(key) === entry) this.lastStateEvents.delete(key);
     });
     return state;
   }
