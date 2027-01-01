@@ -100,6 +100,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/useToast"
 import { cn } from "@/lib/utils"
 import { defaultPersonality } from "@/api/reachyMini"
+import { ReachyCall } from "@/components/ReachyCall"
 import { ReachyBehaviorStudio } from "@/components/ReachyBehaviorStudio"
 import { ReachyPersonalityCard } from "@/components/ReachyPersonalityCard"
 import { ReachyHouseholdCard } from "@/components/ReachyHouseholdCard"
@@ -1965,6 +1966,17 @@ export default function ReachyMini() {
               </Card>
             </div>
           </div>
+
+          <ReachyCall key={`call-${actualSelectedId}`} id={actualSelectedId}
+            enabled={selectedDevice.settings?.callsEnabled === true}
+            available={window.location.protocol === "https:" && online && !robotControlsBlocked
+              && capabilitySet.has("local_call") && appliedSettings.cameraEnabled && appliedSettings.snapshotEnabled
+              && appliedSettings.microphoneEnabled && appliedSettings.wakeWordEnabled}
+            onEnable={async callsEnabled => {
+              const response = await updateReachyMiniSettings(actualSelectedId, { callsEnabled })
+              if (!response.device) throw new Error("Call preference unavailable")
+              setDevices(current => mergeDevice(current, response.device))
+            }} />
 
           <ReachyPersonalityCard
             value={draftSettings.personality}

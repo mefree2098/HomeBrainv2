@@ -651,3 +651,60 @@ test('bootstrap failures never reflect exception markup into the response', asyn
   assert.equal(response.body, 'Failed to build bootstrap script');
   assert.equal(response.body.includes('<'), false);
 });
+
+test('live call requires HTTPS, an admin and a separately authenticated paired companion', async t => {
+  const secret = crypto.randomBytes(32).toString('hex');
+  const previous = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = secret;
+  const transport = reachyMiniService.voiceWebSocket;
+  t.after(() => {
+    if (previous === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previous;
+    reachyMiniService.voiceWebSocket = transport;
+    require('../services/reachyCallService').end(DEVICE_ID);
+  });
+  const user = { _id: DEVICE_ID, role: 'admin', isActive: true, platforms: { homebrain: true } };
+  const token = jwt.sign({ sub: user._id }, secret, { expiresIn: '1h' });
+  const device = { _id: DEVICE_ID, deviceType: 'robot', settings: {
+    registered: true, deviceTokenHash: hashDeviceToken('paired'), reachy: {
+      capabilities: ['local_call'], conversation: { enabled: true, realtimeVoiceProfileId: 'voice' },
+      safeSettings: { callsEnabled: true, cameraEnabled: true, snapshotEnabled: true,
+        microphoneEnabled: true, wakeWordEnabled: true }
+    }
+  } };
+  t.mock.method(UserService, 'get', async () => user);
+  t.mock.method(VoiceDevice, 'findById', async () => device);
+  t.mock.method(reachyMiniService, 'getRobot', async () => device);
+  let invite;
+  reachyMiniService.voiceWebSocket = {
+    isCurrentAuthenticatedConnection: () => true,
+    sendMessage(id, message) { invite = message; return true; }
+  };
+  const app = express();
+  app.set('trust proxy', 'loopback');
+  app.use(express.json(), router);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const admin = { Cookie: 'hbAccessToken=' + token };
+  const robot = { 'X-HomeBrain-Device-Token': 'paired' };
+  const post = (path, headers, body = {}, protocol = 'https') =>
+    fetch('http://127.0.0.1:' + server.address().port + '/' + DEVICE_ID + '/calls/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': protocol, ...headers },
+      body: JSON.stringify(body)
+    });
+  assert.equal((await post('start', admin, {}, 'http')).status, 403);
+  assert.equal((await post('start', robot)).status, 401);
+  const response = await post('start', admin);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  const viewer = await response.json();
+  assert.equal(invite.type, 'call_invite');
+  const accept = { ticket: invite.ticket, accept: true };
+  assert.equal((await post('robot', admin, accept)).status, 403);
+  assert.equal((await post('robot', robot, accept)).status, 200);
+  assert.equal((await (await post('viewer', admin, viewer)).json()).state, 'live');
+  device.settings.reachy.safeSettings.callsEnabled = false;
+  assert.equal((await post('robot', robot, invite)).status, 403);
+  assert.equal((await post('viewer', admin, viewer)).status, 410);
+});

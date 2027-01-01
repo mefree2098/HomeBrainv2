@@ -93,6 +93,7 @@ const CAPABILITIES = new Set([
   'face_tracking',
   'wake_word',
   'snapshot',
+  'local_call',
   'household_identity'
 ]);
 const ROBOT_EVENT_TYPES = new Set([
@@ -147,6 +148,7 @@ const SAFE_SETTING_KEYS = new Set([
   'identityEnabled',
   'speechDirectionEnabled',
   'faceTrackingDefault',
+  'callsEnabled',
   'personality',
   'idleMotionEnabled',
   'defaultEmotion',
@@ -558,6 +560,7 @@ function defaultSafeSettings() {
     cameraEnabled: false,
     presenceDetectionEnabled: false,
     snapshotEnabled: false,
+    callsEnabled: false,
     allowHighRiskVoiceActions: false,
     identityEnabled: false,
     speechDirectionEnabled: false,
@@ -590,6 +593,7 @@ function normalizeSafeSettings(input = {}, options = {}) {
           throw createServiceError(error.message);
         }
         break;
+      case 'callsEnabled':
       case 'wakeWordEnabled':
       case 'microphoneEnabled':
       case 'cameraEnabled':
@@ -1586,6 +1590,7 @@ class ReachyMiniService {
     device.settings.reachy = { ...reachy, safeSettings, state };
     device.markModified?.('settings');
     await device.save();
+    require('./reachyCallService').end(deviceId);
     if (!safeSettings.cameraEnabled || !safeSettings.snapshotEnabled
       || (current.visionMode === 'on_demand' && safeSettings.visionMode !== 'on_demand')) {
       await reachySnapshotService.removeDevice(deviceId);
@@ -2523,6 +2528,7 @@ class ReachyMiniService {
       throw error;
     }
     const reachy = getReachySettings(device);
+    if (['sleep', 'stop', 'release_app'].includes(normalized.command)) require('./reachyCallService').end(deviceId);
     const commandSafeSettings = normalized.command === 'stop'
       ? { ...safeSettings, idleMotionEnabled: false,
           ...(safeSettings.personality ? { personality: { ...safeSettings.personality, greetings: false } } : {}) }

@@ -349,3 +349,26 @@ Opening it in Workflow Studio fills in a prompt for review. Only submit after
 reading it, as the existing generator can run direct commands.
 
 Explicit enabled names during follow-up listening select their own voice and prompt.
+
+### Live calls
+
+Calls default to off. An administrator can enable **Live calls** on the Reachy Mini
+page over HTTPS. The conversation companion must be awake with a configured speech
+voice, camera, snapshots, microphone and wake words enabled.
+
+Choose **Call Reachy** to request a session. Reachy announces that the camera and
+microphone will be shared, reads four fresh digits using the configured speech
+service, then plays a tone. A person within earshot must say “answer” followed by
+the digits. The robot checks the response locally. Anyone nearby can answer.
+A nod, wake word or previous answer cannot authorize a new session. Say “decline”
+or ignore the prompt to refuse.
+
+After acceptance, the browser shows low-frame-rate camera images and plays
+room audio. Choose **Unmute my mic** to speak back. Reachy sounds a reminder
+every 15 seconds. Say “hang up” near Reachy or use **Hang up** in HomeBrain.
+Leaving the tab, changing robot settings, losing the connection or reaching two
+minutes ends the session. A new request needs another local answer.
+
+HomeBrain relays the call over HTTPS. Its in-memory buffer holds the latest
+JPEG and up to one second of PCM per direction. It does not save a recording.
+The call is separate from read-once snapshots and household recognition.

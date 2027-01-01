@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -28,6 +29,7 @@ for name in (
     modules[f"{stock}.{name}"] = Mock()
 modules[f"{stock}.huggingface_realtime"] = SimpleNamespace(HuggingFaceRealtimeHandler=FakeRealtimeHandler)
 with patch.dict(sys.modules, modules):
+    from reachy_homebrain.conversation import call as calls
     from reachy_homebrain.conversation import speech
     from reachy_homebrain.conversation.app import WakeConversationClient
 
@@ -238,3 +240,58 @@ def test_explicit_follow_up_name_overrides_only_for_enabled_phrases(client, text
     handler._emit_transcript("user", text, True)
     assert handler.reply_wake_word == expected
     assert handler.deps.homebrain_wake_word == expected
+
+
+@pytest.mark.parametrize(("text", "confidence", "expected"), [
+    ("answer one two three four", 0.95, "accept"),
+    ("answer one two three four", 0.5, "end"),
+    ("answer one two three five", 1, "end"),
+    ("do not answer one two three four", 1, "end"),
+    ("one two three four", 1, "end"),
+    ("hang up", 1, "end"),
+])
+def test_call_challenge(text, confidence, expected):
+    listener = Mock()
+    listener.Result.return_value = json.dumps({"text": text, "result": [{"conf": confidence}] * 5})
+    assert calls.decision(listener, b"pcm", "one two three four") == expected
+
+
+@pytest.mark.parametrize("accept", [True, False])
+async def test_call_requires_local_consent_before_media(client, monkeypatch, accept):
+    client.controller.sleeping = False
+    client.handler.playback_until = 0
+    client._privacy.update(cameraEnabled=True, snapshotEnabled=True)
+    invite = {"type": "call_invite", "ticket": "a" * 36}
+    await client.handle_message(invite)
+    assert client.call is None
+    client.calls_enabled = True
+    requests = []
+    listener = client.verifier.recognizer_factory.return_value
+
+    async def prompt(call, challenge):
+        await client._on_pcm(b"prompt echo")
+        assert not call.microphone
+        listener.Result.return_value = json.dumps({
+            "text": "answer " + challenge if accept else "decline", "result": [{"conf": 1}] * 5,
+        })
+        return True
+
+    async def exchange(session, url, headers, payload):
+        requests.append(payload)
+        if payload.get("jpeg") or payload.get("end"):
+            return {"state": "ended"}
+        await client._on_pcm(b"local answer")
+        return {"state": "live" if payload.get("accept") else "ringing"}
+
+    monkeypatch.setattr(calls.LocalCall, "prompt", prompt)
+    monkeypatch.setattr(calls, "invoke_tool", exchange)
+    await client.handle_message(invite)
+    await asyncio.wait_for(client.call_task, 3)
+    assert client.call is None
+    assert requests[-1].get("end")
+    assert all(not packet.get("audio") for packet in requests)
+    assert listener.AcceptWaveform.called
+    assert [key for packet in requests for key in ("accept", "jpeg") if packet.get(key)] == (
+        ["accept", "jpeg"] if accept else []
+    )
+    assert (("get_frame_jpeg", None) in client.robot.media.calls) == accept
