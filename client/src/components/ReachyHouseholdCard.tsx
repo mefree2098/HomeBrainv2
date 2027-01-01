@@ -1,3 +1,4 @@
+import { Link } from "react-router"
 import { useEffect, useState } from "react"
 import { ShieldCheck, UsersRound } from "lucide-react"
 import {
@@ -149,6 +150,15 @@ export function ReachyHouseholdCard({ supportedWakeWords = [], deviceId, enabled
           </div>
         )}
 
+        {enabled && household?.workflowDraft && (
+          <div className="space-y-2 rounded-lg border p-3 text-sm">
+            <strong>Spoken workflow draft</strong>
+            <p>{household.workflowDraft.text}</p>
+            <Link className="underline" to="/workflows" state={{ reachyDraft: household.workflowDraft }}>
+              Review in Workflow Studio
+            </Link>
+          </div>
+        )}
         {household?.people.length ? (
           <ul className="divide-y divide-border rounded-lg border">
             {household.people.map(person => (

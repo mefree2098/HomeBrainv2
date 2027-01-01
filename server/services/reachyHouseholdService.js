@@ -138,6 +138,7 @@ class ReachyHouseholdService {
   constructor({ people = Person, users = User, devices = Device, robots = VoiceDevice,
     key = create => credentials.key(create), now = Date.now, publish = eventStream.publishSafe.bind(eventStream) } = {}) {
     Object.assign(this, { people, users, devices, robots, key, now, publish });
+    this.drafts = new Map();
     this.greetings = new Map();
     this.invites = new Map();
     this.steps = new Map();
@@ -188,6 +189,7 @@ class ReachyHouseholdService {
   invalidate(deviceId) {
     this.invites.delete(deviceId);
     this.steps.delete(deviceId);
+    this.drafts.delete(deviceId);
     this.approvals.delete(deviceId);
     for (const [personId, turn] of this.recent) {
       if (turn.deviceId === deviceId) this.recent.delete(personId);
@@ -201,6 +203,12 @@ class ReachyHouseholdService {
       this.users.find(ACTIVE_ADMINS).select('name email').lean()
     ]);
     const item = this.current(this.approvals, deviceId);
+    const draft = this.current(this.drafts, deviceId);
+    const draftVisible = draft && draft.userId === userId && speakingDevice(device)
+      && device.settings.reachy.safeSettings.personality?.enabled
+      && device.settings.reachy.safeSettings.personality.workflowDrafts
+      && rows.some(row => row._id === draft.personId && row.adminUserId === userId
+        && row.permissionEpoch === draft.permissionEpoch);
     const approvedProfile = item && rows.find(row => row._id === item.personId
       && row.adminUserId === item.userId && row.permissionEpoch === item.permissionEpoch
       && canRequestDoorAction(row, item.action));
@@ -208,11 +216,60 @@ class ReachyHouseholdService {
       enabled: speakingDevice(device),
       ready: device.status === 'online' && device.settings?.reachy?.capabilities?.includes('household_identity') === true,
       people: rows.map(publicPerson),
+      ...(draftVisible ? { workflowDraft: { text: draft.text, expiresAt: draft.expiresAt } } : {}),
       approvers: approvers.map(user => ({ id: identifier(user), label: user.name || user.email })),
       approval: approvedProfile && item.userId === userId && item.connected() ? {
         id: item.id, person: item.personName, action: item.action, door: item.doorName, expiresAt: item.expiresAt
       } : null
     };
+  }
+
+  async personalRequest(person, question, traits, connected) {
+    const phrase = String(question).trim().replace(/[.!?]+$/, '');
+    const draft = /^(?:please )?(?:draft|create) (?:a )?workflow(?: to| that)?[,: ]+(.{10,500})$/i.exec(phrase);
+    if (draft) {
+      if (!traits?.enabled || !traits.workflowDrafts || !person?.adminUserId || !connected()) {
+        return 'Voice drafts need a linked administrator and the workflow drafts setting.';
+      }
+      if (person.matchedBy !== 'both') return 'I need to recognize both your face and voice to draft a workflow.';
+      this.put(this.drafts, person.deviceId, {
+        personId: person._id, userId: person.adminUserId, permissionEpoch: person.permissionEpoch, text: draft[1]
+      }, 10 * 60000);
+      return 'Review your draft in Reachy Mini under Household profiles within ten minutes. Nothing has run.';
+    }
+    const reminder = /^(?:please )?(?:next time we (?:talk|speak),? )?remind me (?:next time we (?:talk|speak) )?to (.+)$/i.exec(phrase);
+    const cancel = /^(?:please )?(?:cancel|clear|forget) my reminder$/i.test(phrase);
+    if (!reminder && !cancel) return null;
+    if (!person?.memoryEnabled || !connected() || !['voice', 'both'].includes(person.matchedBy)) {
+      return 'I need to recognize your voice with household memory enabled.';
+    }
+    if (!cancel && (!traits?.enabled || !traits.reminders)) return 'Conversation reminders are off.';
+    const note = reminder?.[1];
+    if (note && (!memoryNote('remember ' + note) || note.length > 120
+      || /\b(?:tomorrow|today|tonight|minutes?|hours?|monday|tuesday|wednesday|thursday|friday|saturday|sunday|when|at|after|before)\b/i.test(note))) {
+      return 'I can keep a short, non-sensitive reminder for the next conversation. I cannot schedule it for a time.';
+    }
+    const value = note ? this.encrypt({ note, availableAt: this.now() + 30000 }, person._id + ':reminder', await this.encryptionKey()) : null;
+    if (!connected()) return RETRY;
+    const saved = await this.people.updateOne({
+      _id: person._id, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch, memoryEnabled: true
+    }, { $set: { reminder: value } });
+    if (!saved.matchedCount) return RETRY;
+    return cancel ? 'I cleared your reminder.' : 'I saved this as your one reminder for our next conversation.';
+  }
+
+  async takeReminder(person, connected) {
+    if (!person?.memoryEnabled || !connected() || !['voice', 'both'].includes(person.matchedBy)) return '';
+    const row = await this.people.findOne({
+      _id: person._id, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch, memoryEnabled: true
+    }).select('+reminder').lean();
+    if (!row?.reminder || !connected()) return '';
+    const { note, availableAt } = this.decrypt(row.reminder, person._id + ':reminder', await this.encryptionKey());
+    if (!connected() || availableAt > this.now()) return '';
+    const taken = await this.people.updateOne({
+      _id: person._id, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch, reminder: row.reminder
+    }, { $set: { reminder: null } });
+    return taken.matchedCount && connected() ? 'You asked me to remind you to ' + note + '. ' : '';
   }
 
   async greeting(device, evidence, connected) {
@@ -302,6 +359,7 @@ class ReachyHouseholdService {
     if (!removed.deletedCount) throw problem(404, 'This person is no longer enrolled.');
     if (this.current(this.approvals, deviceId)?.personId === id) this.approvals.delete(deviceId);
     this.recent.delete(id);
+    if (this.drafts.get(deviceId)?.personId === id) this.drafts.delete(deviceId);
     this.audit('person_removed', deviceId, { personId: id });
   }
 
@@ -501,9 +559,10 @@ class ReachyHouseholdService {
       if (person.matchedBy === 'face' && (!step.pose || !observed.face
         || (observed.pitch - step.pose.pitch) * step.pose.direction < 0.045)) return reply(RETRY);
       const cleared = await this.people.updateOne({ _id: person._id, deviceId, enrollmentId: person.enrollmentId, memoryEpoch: person.memoryEpoch },
-        { $set: { notes: [] }, $inc: { memoryEpoch: 1 } });
+        { $set: { notes: [], reminder: null }, $inc: { memoryEpoch: 1 } });
       if (!cleared.matchedCount) return reply(RETRY);
       this.recent.delete(person._id);
+      if (this.drafts.get(deviceId)?.personId === person._id) this.drafts.delete(deviceId);
       this.audit('memory_cleared', deviceId, { personId: person._id });
       return reply(`I cleared your conversation memories, ${person.name}.`);
     }

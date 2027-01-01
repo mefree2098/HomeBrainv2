@@ -256,6 +256,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         self.homebrain_resolved = False
         self.direct_request = False
         self.is_follow_up = follow_up
+        self.follow_up_names = ()
         self.receiving_command = False
         self.stop_requested = False
         self.sleep_requested = False
@@ -358,6 +359,15 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         if role == "user" and final:
             if self.command_ready:
                 return
+            if self.is_follow_up:
+                for candidate in sorted(self.follow_up_names, key=len, reverse=True):
+                    requested = re.match(
+                        rf"^hey[, ]+{re.escape(candidate[4:])}\b[\s,.!?:-]*", text.strip(), re.I
+                    )
+                    if requested:
+                        self.reply_wake_word = self.deps.homebrain_wake_word = candidate
+                        text = text.strip()[requested.end():]
+                        break
             phrase = re.escape(self.reply_wake_word)
             name = re.escape(self.reply_wake_word.split(" ", 1)[-1])
             text = re.sub(rf"^(?:{phrase}\b[\s,.!?:-]*|{name}[,.!?:-]+\s*)", "", text.strip(), flags=re.I)

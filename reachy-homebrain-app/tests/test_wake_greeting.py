@@ -221,3 +221,20 @@ async def test_mirror_without_wake_yields_to_camera_privacy(client):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Hey Henry, stop", "Hey Henry"),
+    ("Hey, Henry, stop", "Hey Henry"),
+    ("Hey Max, stop", "Hey Anna"),
+    ("stop", "Hey Anna"),
+])
+def test_explicit_follow_up_name_overrides_only_for_enabled_phrases(client, text, expected, monkeypatch):
+    handler = client.handler
+    handler.begin_turn("Hey Anna", follow_up=True)
+    handler.follow_up_names = ("Hey Anna", "Hey Henry")
+    handler.receiving_command = True
+    monkeypatch.setitem(handler._emit_transcript.__globals__, "spoken_stop_command", lambda _: True)
+    handler._emit_transcript("user", text, True)
+    assert handler.reply_wake_word == expected
+    assert handler.deps.homebrain_wake_word == expected

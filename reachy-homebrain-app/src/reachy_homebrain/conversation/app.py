@@ -868,6 +868,7 @@ class WakeConversationClient(HomeBrainClient):
         else:
             LOGGER.info("Continuing the conversation with %s", phrase)
             names = self.verifier.configured_phrases(self.wake_word) if self.wake_word is not None else ()
+            self.handler.follow_up_names = names
             self.sleep_command = (
                 SleepCommandListener(self.verifier, follow_up_phrases=names) if names else None
             )

@@ -330,3 +330,22 @@ a listening session or authorize any actions. An explicit wake always selects th
   behavior, not manually created workflows.
 - In the updated iOS and watchOS apps, Reachy Mini lists paired robots. Administrators
   can send spoken text, look and movement requests, or stop robot motion.
+
+## Behavior Studio, reminders and drafts (0.1.30)
+
+Reachy Mini → Behavior Studio saves ordered movement, expression, speech and delay
+steps as a manual workflow. Run it or assign triggers in Workflow Studio.
+
+When enabled, “Remind me to order batteries” replaces the recognized speaker's
+one encrypted reminder. After at least 30 seconds it is included in the next
+ordinary model answer for that voice, excluding control and camera requests.
+It is consumed when the hub prepares the answer. Audio delivery is best effort.
+“Cancel my reminder” and verified memory clearing remove the reminder.
+
+With voice drafts enabled, a linked administrator can say “Draft a workflow that
+turns on the office lights at sunset.” A face and voice match places that text
+in Household profiles for the linked administrator for up to ten minutes.
+Opening it in Workflow Studio fills in a prompt for review. Only submit after
+reading it, as the existing generator can run direct commands.
+
+Explicit enabled names during follow-up listening select their own voice and prompt.
