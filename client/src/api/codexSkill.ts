@@ -1,3 +1,4 @@
+import { requestFailure } from './requestError';
 import api from './api';
 
 const getErrorMessage = (error: any) =>
@@ -116,7 +117,7 @@ export const downloadCodexSkillBundle = async (rawToken?: string) => {
     };
   } catch (error) {
     console.error(error);
-    const blobPayload = error?.response?.data;
+    const blobPayload = requestFailure(error).data;
     if (typeof Blob !== 'undefined' && blobPayload instanceof Blob) {
       try {
         const text = await blobPayload.text();

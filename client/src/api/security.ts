@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 export type SecurityPinSettings = {
@@ -42,7 +43,7 @@ export const getSecurityAlarm = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -78,7 +79,7 @@ export const getSecurityStatus = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -92,7 +93,7 @@ export const getSecuritySettings = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -106,7 +107,7 @@ export const armSecuritySystem = async (mode: 'stay' | 'away', options: { exitDe
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -120,7 +121,7 @@ export const disarmSecuritySystem = async (options: { pin?: string } = {}) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -134,7 +135,7 @@ export const dismissTriggeredAlarm = async (payload: { reason?: 'false_alarm' | 
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -148,7 +149,7 @@ export const updateSecurityPlatforms = async (platforms: { homebrain?: boolean; 
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -172,7 +173,7 @@ export const updateSecuritySettings = async (settings: {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -194,7 +195,7 @@ export const addSecurityZone = async (zoneData: {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -208,7 +209,7 @@ export const removeSecurityZone = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -222,7 +223,7 @@ export const bypassSecurityZone = async (deviceId: string, bypass: boolean) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -236,11 +237,7 @@ export const syncSecurityWithSmartThings = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    // Handle specific SmartThings configuration errors
-    if (error?.response?.status === 400 && error?.response?.data?.message === 'SmartThings token not configured') {
-      throw new Error('SmartThings token not configured');
-    }
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -254,6 +251,6 @@ export const configureSmartThingsIntegration = async (smartthingsDeviceId: strin
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };

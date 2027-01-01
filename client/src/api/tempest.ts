@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from "./api"
 import type { TempestEventRecord, TempestObservationPoint, TempestStationSummary } from "./weather"
 
@@ -107,7 +108,7 @@ export const getTempestStatus = async () => {
     return response.data as TempestStatusResponse
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -117,7 +118,7 @@ export const testTempestConnection = async (token?: string) => {
     return response.data as { success: boolean; stations: TempestDiscoveryStation[] }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -127,7 +128,7 @@ export const configureTempest = async (payload: ConfigureTempestPayload) => {
     return response.data as TempestStatusResponse & { message: string }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -137,7 +138,7 @@ export const syncTempest = async () => {
     return response.data as { success: boolean; message: string }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -149,7 +150,7 @@ export const getTempestObservations = async (params: { stationId?: number | null
     return response.data as { success: boolean; observations: TempestObservationPoint[] }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -161,6 +162,6 @@ export const getTempestEvents = async (params: { stationId?: number | null; limi
     return response.data as { success: boolean; events: TempestEventRecord[] }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }

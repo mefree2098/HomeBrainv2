@@ -1,3 +1,4 @@
+import { requestErrorMessage, requestFailure, responseMessage } from './requestError';
 import api from './api';
 
 // Description: Get all available voices from ElevenLabs
@@ -11,7 +12,7 @@ export const getElevenLabsVoices = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching ElevenLabs voices:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -26,7 +27,7 @@ export const getElevenLabsVoiceById = async (voiceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching ElevenLabs voice by ID:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -41,7 +42,7 @@ export const validateElevenLabsVoiceId = async (voiceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error validating ElevenLabs voice ID:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -76,14 +77,15 @@ export const textToSpeechElevenLabs = async (data: {
     console.error('Error converting text to speech:', error);
     
     // Handle blob response errors differently
-    if (error?.response?.status === 503) {
+    const failure = requestFailure(error);
+    if (failure.status === 503) {
       throw new Error('ElevenLabs service is not configured. Please set up your API key in settings.');
-    } else if (error?.response?.status === 429) {
+    } else if (failure.status === 429) {
       throw new Error('Too many requests. Please wait a moment before trying again.');
-    } else if (error?.response?.status === 400) {
+    } else if (failure.status === 400) {
       throw new Error('Invalid request. Please check your text and voice selection.');
     } else {
-      throw new Error(error?.response?.statusText || error.message || 'Failed to generate speech');
+      throw new Error(failure.statusText || failure.message || 'Failed to generate speech');
     }
   }
 }
@@ -114,17 +116,19 @@ export const generateVoicePreview = async (data: { voiceId: string; text?: strin
     // Try to extract meaningful error message
     let errorMessage = 'Failed to generate voice preview';
     
-    if (error?.response?.data) {
+    const failure = requestFailure(error);
+    const { data } = failure;
+    if (data) {
       try {
         // If error response is a blob, try to read it as text
-        if (error.response.data instanceof Blob) {
-          const errorText = await error.response.data.text();
+        if (data instanceof Blob) {
+          const errorText = await data.text();
           const errorJson = JSON.parse(errorText);
-          errorMessage = errorJson.message || errorJson.error || errorMessage;
-        } else if (typeof error.response.data === 'object') {
-          errorMessage = error.response.data.message || error.response.data.error || errorMessage;
-        } else if (typeof error.response.data === 'string') {
-          errorMessage = error.response.data;
+          errorMessage = responseMessage(errorJson) || errorMessage;
+        } else if (typeof data === 'object') {
+          errorMessage = responseMessage(data) || errorMessage;
+        } else if (typeof data === 'string') {
+          errorMessage = data;
         }
       } catch (parseError) {
         console.warn('Could not parse error response:', parseError);
@@ -133,15 +137,15 @@ export const generateVoicePreview = async (data: { voiceId: string; text?: strin
     }
     
     // Handle specific HTTP status codes
-    if (error?.response?.status === 503) {
+    if (failure.status === 503) {
       errorMessage = 'ElevenLabs service is not configured. Please set up your API key in settings.';
-    } else if (error?.response?.status === 429) {
+    } else if (failure.status === 429) {
       errorMessage = 'Too many requests. Please wait a moment before trying again.';
-    } else if (error?.response?.status === 400) {
+    } else if (failure.status === 400) {
       errorMessage = 'Invalid voice ID or request. Please try a different voice.';
-    } else if (error?.response?.status === 500) {
+    } else if (failure.status === 500) {
       errorMessage = 'Server error occurred. Please try again in a moment.';
-    } else if (error?.code === 'ECONNRESET' || error?.message?.includes('socket hang up')) {
+    } else if (failure.code === 'ECONNRESET' || failure.message?.includes('socket hang up')) {
       errorMessage = 'Network connection issue. Please try again.';
     }
     
@@ -160,7 +164,7 @@ export const getElevenLabsStatus = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching ElevenLabs status:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 

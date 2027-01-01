@@ -1,3 +1,4 @@
+import { requestFailure } from "@/api/requestError"
 import { useState, useEffect } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -101,7 +102,7 @@ export function Scenes() {
         console.error('Failed to fetch data:', error)
         toast({
           title: "Error",
-          description: error.message || "Failed to load scenes data",
+          description: requestFailure(error).message || "Failed to load scenes data",
           variant: "destructive"
         })
       } finally {
@@ -130,7 +131,7 @@ export function Scenes() {
       console.error('Failed to activate scene:', error)
       toast({
         title: "Error",
-        description: error.message || "Failed to activate scene",
+        description: requestFailure(error).message || "Failed to activate scene",
         variant: "destructive"
       })
     }
@@ -154,7 +155,7 @@ export function Scenes() {
       console.error('Failed to deactivate scene:', error)
       toast({
         title: "Error",
-        description: error.message || "Failed to deactivate scene",
+        description: requestFailure(error).message || "Failed to deactivate scene",
         variant: "destructive"
       })
     }
@@ -181,7 +182,7 @@ export function Scenes() {
       console.error('Failed to create scene:', error)
       toast({
         title: "Error",
-        description: error.message || "Failed to create scene",
+        description: requestFailure(error).message || "Failed to create scene",
         variant: "destructive"
       })
     }
@@ -205,7 +206,7 @@ export function Scenes() {
       console.error('Failed to create scene from natural language:', error)
       toast({
         title: "Error",
-        description: error.message || "Failed to create scene from natural language",
+        description: requestFailure(error).message || "Failed to create scene from natural language",
         variant: "destructive"
       })
     } finally {
@@ -239,7 +240,7 @@ export function Scenes() {
       console.error('Failed to update scene:', error)
       toast({
         title: "Error",
-        description: error.message || "Failed to update scene",
+        description: requestFailure(error).message || "Failed to update scene",
         variant: "destructive"
       })
     }
@@ -264,7 +265,7 @@ export function Scenes() {
       console.error('Failed to delete scene:', error)
       toast({
         title: "Error",
-        description: error.message || "Failed to delete scene",
+        description: requestFailure(error).message || "Failed to delete scene",
         variant: "destructive"
       })
     }

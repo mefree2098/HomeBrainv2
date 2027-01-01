@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 export interface InsteonIsyImportPayload {
@@ -357,7 +358,7 @@ export const testInsteonConnection = async () => {
     return response.data;
   } catch (error) {
     console.error('Insteon connection test error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -371,7 +372,7 @@ export const getInsteonPLMInfo = async () => {
     return response.data;
   } catch (error) {
     console.error('Get Insteon PLM info error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -385,7 +386,7 @@ export const getInsteonStatus = async (): Promise<InsteonStatusResponse> => {
     return response.data;
   } catch (error) {
     console.error('Get Insteon status error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -403,7 +404,7 @@ export const getInsteonEngineLogs = async (limit = 200) => {
     return response.data as { success: boolean; logs: InsteonEngineLogEntry[]; count: number };
   } catch (error) {
     console.error('Get Insteon engine logs error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -417,7 +418,7 @@ export const clearInsteonEngineLogs = async () => {
     return response.data as { success: boolean; cleared: number };
   } catch (error) {
     console.error('Clear Insteon engine logs error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -476,7 +477,7 @@ export const getInsteonSerialPorts = async () => {
     return response.data;
   } catch (error) {
     console.error('Get Insteon serial ports error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -490,7 +491,7 @@ export const connectToInsteonPLM = async () => {
     return response.data;
   } catch (error) {
     console.error('Connect to Insteon PLM error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -504,7 +505,7 @@ export const disconnectFromInsteonPLM = async () => {
     return response.data;
   } catch (error) {
     console.error('Disconnect from Insteon PLM error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -518,7 +519,7 @@ export const cancelActiveInsteonPlmCommand = async (): Promise<InsteonMaintenanc
     return response.data;
   } catch (error) {
     console.error('Cancel active Insteon PLM command error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -532,7 +533,7 @@ export const clearInsteonPlmQueue = async (): Promise<InsteonMaintenanceActionRe
     return response.data;
   } catch (error) {
     console.error('Clear Insteon PLM queue error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -546,7 +547,7 @@ export const pauseInsteonRuntimeMonitoring = async (): Promise<InsteonMaintenanc
     return response.data;
   } catch (error) {
     console.error('Pause Insteon runtime monitoring error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -562,7 +563,7 @@ export const resumeInsteonRuntimeMonitoring = async (
     return response.data;
   } catch (error) {
     console.error('Resume Insteon runtime monitoring error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -582,7 +583,7 @@ export const softResetInsteonPlm = async (
     return response.data;
   } catch (error) {
     console.error('Soft reset Insteon PLM error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -596,7 +597,7 @@ export const getLinkedInsteonDevices = async () => {
     return response.data;
   } catch (error) {
     console.error('Get linked Insteon devices error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -614,7 +615,7 @@ export const queryLinkedInsteonDeviceStatus = async (
     return response.data;
   } catch (error) {
     console.error('Query linked Insteon device status error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -628,7 +629,7 @@ export const startInsteonLinkedStatusRun = async (payload: InsteonLinkedStatusQu
     return response.data as { success: boolean; runId: string; run: InsteonLinkedStatusRunSnapshot };
   } catch (error) {
     console.error('Start linked status run error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -642,7 +643,7 @@ export const getInsteonLinkedStatusRun = async (runId: string) => {
     return response.data as { success: boolean; run: InsteonLinkedStatusRunSnapshot };
   } catch (error) {
     console.error('Get linked status run error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -656,7 +657,7 @@ export const cancelInsteonLinkedStatusRun = async (runId: string) => {
     return response.data as { success: boolean; message?: string; run: InsteonLinkedStatusRunSnapshot };
   } catch (error) {
     console.error('Cancel linked status run error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -671,7 +672,7 @@ export const startInsteonRelinkRun = async (payload: InsteonRelinkPayload = {}) 
     return response.data as { success: boolean; runId: string; run: InsteonRelinkRunSnapshot };
   } catch (error) {
     console.error('Start INSTEON re-link run error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -684,7 +685,7 @@ export const getInsteonRelinkRun = async (runId: string) => {
     return response.data as { success: boolean; run: InsteonRelinkRunSnapshot };
   } catch (error) {
     console.error('Get INSTEON re-link run error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -697,7 +698,7 @@ export const cancelInsteonRelinkRun = async (runId: string) => {
     return response.data as { success: boolean; message?: string; run: InsteonRelinkRunSnapshot };
   } catch (error) {
     console.error('Cancel INSTEON re-link run error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -711,7 +712,7 @@ export const importInsteonDevices = async (payload?: InsteonIsyImportPayload) =>
     return response.data;
   } catch (error) {
     console.error('Import Insteon devices error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -725,7 +726,7 @@ export const importInsteonDevicesFromISY = async (payload: InsteonIsyImportPaylo
     return response.data;
   } catch (error) {
     console.error('Import ISY Insteon devices error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -739,7 +740,7 @@ export const syncInsteonISYTopology = async (payload: InsteonIsyTopologyPayload)
     return response.data;
   } catch (error) {
     console.error('Sync ISY Insteon topology error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -752,7 +753,7 @@ export const testInsteonISYConnection = async (payload: InsteonIsyConnectionPayl
     return response.data;
   } catch (error) {
     console.error('Test ISY connection error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -765,7 +766,7 @@ export const extractInsteonISYData = async (payload: InsteonIsyConnectionPayload
     return response.data;
   } catch (error) {
     console.error('Extract ISY data error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -778,7 +779,7 @@ export const syncInsteonFromISY = async (payload: InsteonIsySyncPayload = {}) =>
     return response.data;
   } catch (error) {
     console.error('Sync from ISY error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -792,7 +793,7 @@ export const startInsteonIsySyncRun = async (payload: InsteonIsySyncPayload = {}
     return response.data as { success: boolean; runId: string; run: InsteonIsySyncRunSnapshot };
   } catch (error) {
     console.error('Start ISY sync run error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -806,7 +807,7 @@ export const getInsteonIsySyncRun = async (runId: string) => {
     return response.data as { success: boolean; run: InsteonIsySyncRunSnapshot };
   } catch (error) {
     console.error('Get ISY sync run error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -820,7 +821,7 @@ export const cancelInsteonIsySyncRun = async (runId: string) => {
     return response.data as { success: boolean; message?: string; run: InsteonIsySyncRunSnapshot };
   } catch (error) {
     console.error('Cancel ISY sync run error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -834,7 +835,7 @@ export const scanInsteonDevices = async () => {
     return response.data;
   } catch (error) {
     console.error('Scan Insteon devices error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -848,7 +849,7 @@ export const getInsteonDeviceStatus = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Get Insteon device status error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -862,7 +863,7 @@ export const turnInsteonDeviceOn = async (deviceId: string, brightness?: number)
     return response.data;
   } catch (error) {
     console.error('Turn Insteon device on error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -876,7 +877,7 @@ export const turnInsteonDeviceOff = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Turn Insteon device off error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -890,7 +891,7 @@ export const setInsteonDeviceBrightness = async (deviceId: string, brightness: n
     return response.data;
   } catch (error) {
     console.error('Set Insteon device brightness error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -904,7 +905,7 @@ export const linkInsteonDevice = async (timeout = 60) => {
     return response.data;
   } catch (error) {
     console.error('Link Insteon device error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -918,7 +919,7 @@ export const unlinkInsteonDevice = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Unlink Insteon device error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -932,6 +933,6 @@ export const deleteInsteonDevice = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Delete Insteon device error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };

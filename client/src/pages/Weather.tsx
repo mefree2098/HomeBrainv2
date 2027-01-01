@@ -157,7 +157,7 @@ function WeatherChartRangeSlider({
       />
       <div className="mt-1.5 flex justify-between text-[10px] text-muted-foreground">
         <span>{WEATHER_CHART_RANGE_OPTIONS[0].shortLabel}</span>
-        <span>{WEATHER_CHART_RANGE_OPTIONS.at(-1)?.shortLabel}</span>
+        <span>{WEATHER_CHART_RANGE_OPTIONS[WEATHER_CHART_RANGE_OPTIONS.length - 1]?.shortLabel}</span>
       </div>
     </div>
   )

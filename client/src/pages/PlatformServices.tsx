@@ -422,7 +422,7 @@ export function PlatformServices() {
       const result = await action();
       updateServiceInState(result.service);
       const inProgress = result.service.lastUpdateStatus === "in_progress";
-      const operation = actionKey.split(":").at(-1);
+      const operation = actionKey.split(":").pop();
       const success = operation === "check"
         ? {
             title: "Update check complete",

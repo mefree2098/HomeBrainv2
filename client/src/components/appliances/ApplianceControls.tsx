@@ -31,7 +31,7 @@ export function ApplianceControls({ device: input }: { device: ApplianceDevice }
     <Label className="grid gap-1" key={action}>{title}
       <select aria-label={`${device.name} ${title}`} className="rounded-md border bg-background p-2" disabled={busy} value={String(current ?? "")} onChange={(event) => void send(action, event.target.value)}>
         {!choices.includes(String(current)) && <option value={String(current ?? "")}>{String(current ?? "Choose")}</option>}
-        {choices.map((choice) => <option key={choice} value={choice}>{choice.replaceAll("_", " ")}</option>)}
+        {choices.map((choice) => <option key={choice} value={choice}>{choice.replace(/_/g, " ")}</option>)}
       </select>
     </Label>
   ) : null

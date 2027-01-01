@@ -1,3 +1,4 @@
+import { requestFailure } from "@/api/requestError"
 import { useEffect, useState } from "react"
 import { useForm } from "react-hook-form"
 import { useLocation, useNavigate } from "react-router"
@@ -84,11 +85,11 @@ export function Login() {
       }
       navigate("/")
     } catch (error) {
-      console.error("Login error:", error.message)
+      console.error("Login error:", requestFailure(error).message)
       toast({
         variant: "destructive",
         title: "Error",
-        description: error?.message,
+        description: requestFailure(error).message,
       })
     } finally {
       setLoading(false)

@@ -1,3 +1,4 @@
+import { requestErrorMessage, requestFailure } from './requestError';
 import api from './api';
 
 export type TtsVoice = {
@@ -22,7 +23,7 @@ export const getTtsVoices = async (params: {
     return response.data as { success: boolean; provider: string; voices: TtsVoice[]; count: number; endpoint?: string };
   } catch (error) {
     console.error('Error fetching TTS voices:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -41,7 +42,7 @@ export const testTtsProvider = async (data: {
     return response.data;
   } catch (error) {
     console.error('Error testing TTS provider:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -60,11 +61,12 @@ export const generateTtsPreview = async (data: {
       responseType: 'blob',
       transformResponse: []
     });
-    return new Blob([response.data], { type: response.headers?.['content-type'] || 'audio/mpeg' });
+    return new Blob([response.data], { type: String(response.headers?.['content-type'] || 'audio/mpeg') });
   } catch (error) {
     console.error('Error generating TTS preview:', error);
-    if (error?.response?.data instanceof Blob) {
-      const text = await error.response.data.text();
+    const { data } = requestFailure(error);
+    if (data instanceof Blob) {
+      const text = await data.text();
       try {
         const parsed = JSON.parse(text);
         throw new Error(parsed.message || parsed.error || 'Failed to generate TTS preview');
@@ -72,6 +74,6 @@ export const generateTtsPreview = async (data: {
         throw new Error(text || 'Failed to generate TTS preview');
       }
     }
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };

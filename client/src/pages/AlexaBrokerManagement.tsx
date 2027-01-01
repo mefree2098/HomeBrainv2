@@ -1550,7 +1550,7 @@ export default function AlexaBrokerManagement() {
               )}
             </Button>
             {serviceStatus?.localBaseUrl ? (
-              <Button variant="ghost" onClick={() => setPairingBaseUrl(serviceStatus.localBaseUrl)}>
+              <Button variant="ghost" onClick={() => setPairingBaseUrl(serviceStatus.localBaseUrl ?? "")}>
                 Use Managed Broker URL
               </Button>
             ) : null}

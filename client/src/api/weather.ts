@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from "./api"
 
 export interface DashboardWeatherLocation {
@@ -320,7 +321,7 @@ export const getDashboardWeather = async (options: GetDashboardWeatherOptions = 
     return response.data as { success: boolean; weather: DashboardWeatherPayload }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -336,6 +337,6 @@ export const getWeatherDashboard = async (options: GetDashboardWeatherOptions & 
     return response.data as { success: boolean; dashboard: WeatherDashboardPayload }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }

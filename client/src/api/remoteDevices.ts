@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 // Description: Register a new remote device
@@ -16,7 +17,7 @@ export const registerRemoteDevice = async (data: {
     return response.data;
   } catch (error) {
     console.error('Error registering remote device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -30,7 +31,7 @@ export const rotateRemoteDeviceClaimToken = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error rotating claim token:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -49,7 +50,7 @@ export const activateRemoteDevice = async (data: {
     return response.data;
   } catch (error) {
     console.error('Error activating remote device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -64,7 +65,7 @@ export const getRemoteDeviceConfig = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching remote device config:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -87,7 +88,7 @@ export const updateRemoteDeviceHeartbeat = async (
     return response.data;
   } catch (error) {
     console.error('Error updating remote device heartbeat:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -102,7 +103,7 @@ export const getRemoteDeviceSetupInstructions = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching setup instructions:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -117,7 +118,7 @@ export const deleteRemoteDevice = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error deleting remote device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -134,7 +135,7 @@ export const getRemoteDeviceVersion = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching remote device version:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -149,7 +150,7 @@ export const checkDeviceForUpdates = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error checking for updates:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -164,7 +165,7 @@ export const generateUpdatePackage = async () => {
     return response.data;
   } catch (error) {
     console.error('Error generating update package:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -179,7 +180,7 @@ export const getUpdatePackageInfo = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching update package info:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -194,7 +195,7 @@ export const initiateDeviceUpdate = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error initiating device update:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -209,7 +210,7 @@ export const initiateUpdateForAllDevices = async () => {
     return response.data;
   } catch (error) {
     console.error('Error initiating update for all devices:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -223,7 +224,7 @@ export const initiateUpdateForAllDevicesWithOptions = async (options?: {
     return response.data;
   } catch (error) {
     console.error('Error initiating update for all devices:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -238,7 +239,7 @@ export const getUpdateStatistics = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching update statistics:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -253,7 +254,7 @@ export const getDevicesNeedingUpdate = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching devices needing update:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -264,6 +265,6 @@ export const getRemoteFleetStatus = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching remote fleet status:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };

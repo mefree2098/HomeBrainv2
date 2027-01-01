@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api'
 
 export const getHarmonyStatus = async (timeoutMs?: number) => {
@@ -8,7 +9,7 @@ export const getHarmonyStatus = async (timeoutMs?: number) => {
     return response.data
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -18,7 +19,7 @@ export const discoverHarmonyHubs = async (timeoutMs?: number) => {
     return response.data
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -33,7 +34,7 @@ export const getHarmonyHubs = async (options: { includeCommands?: boolean; timeo
     return response.data
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -45,7 +46,7 @@ export const getHarmonyHub = async (hubIp: string, includeCommands = true) => {
     return response.data
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -55,7 +56,7 @@ export const syncHarmonyDevices = async (timeoutMs?: number) => {
     return response.data
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -65,7 +66,7 @@ export const syncHarmonyState = async (hubIps?: string[]) => {
     return response.data
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -77,7 +78,7 @@ export const startHarmonyActivity = async (hubIp: string, activityId: string) =>
     return response.data
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -87,7 +88,7 @@ export const turnOffHarmonyHub = async (hubIp: string) => {
     return response.data
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -100,6 +101,6 @@ export const sendHarmonyDeviceCommand = async (hubIp: string, deviceId: string, 
     return response.data
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }

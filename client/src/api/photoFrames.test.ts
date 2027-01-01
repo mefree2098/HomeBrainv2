@@ -2,14 +2,15 @@ import { afterEach, expect, test, vi } from 'vitest'
 import api from './api'
 import { previewPhotoFrame } from './photoFrames'
 
-vi.mock('./api', () => ({ default: { post: vi.fn() } }))
+const post = vi.hoisted(() => vi.fn())
+vi.mock('./api', () => ({ default: { post } }))
 afterEach(() => vi.resetAllMocks())
 
 test('live-information responses preserve edited fonts and sizes in the preview payload', async () => {
   const editedConfig = { overlays: { topLeft: { font: 'display', fontSize: 48, panelOpacity: 0.3 } } }
   const values = { alarm: { text: 'Disarmed', value: 'Disarmed', observedAt: null, stale: false } }
   const security = { available: true, alarmState: 'disarmed', pinSettings: { requireForArm: false, requireForDisarm: true } }
-  vi.mocked(api.post).mockResolvedValue({ data: {
+  post.mockResolvedValue({ data: {
     config: { overlays: { topLeft: { font: 'sans', fontSize: 24, panelOpacity: 0.22 } } },
     values, security, generatedAt: '2026-10-14T16:00:00Z', success: true,
   } })
@@ -22,7 +23,7 @@ test('live-information responses preserve edited fonts and sizes in the preview 
 })
 
 test('preview information from an older hub safely omits security controls', async () => {
-  vi.mocked(api.post).mockResolvedValue({ data: { config: {}, values: {}, generatedAt: '2026-10-14T16:00:00Z' } })
+  post.mockResolvedValue({ data: { config: {}, values: {}, generatedAt: '2026-10-14T16:00:00Z' } })
   const information = await previewPhotoFrame({})
   expect(information.security).toBeNull()
   expect(information).not.toHaveProperty('config')

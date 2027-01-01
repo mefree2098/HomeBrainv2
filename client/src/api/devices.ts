@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 type DeviceFilters = {
@@ -10,6 +11,8 @@ type DeviceFilters = {
 }
 
 export type DeviceRecord = {
+  brand?: string;
+  model?: string;
   _id: string;
   id?: string;
   name: string;
@@ -23,7 +26,9 @@ export type DeviceRecord = {
   colorTemperature?: number;
   temperature?: number;
   targetTemperature?: number;
-  properties?: Record<string, unknown>;
+  properties?: Record<string, unknown> & {
+    homebrainDirect?: { nodeId?: number | string; ieeeAddr?: string; catalog?: Record<string, unknown> };
+  };
 };
 
 export type DeviceGroupSummary = {
@@ -150,7 +155,7 @@ export const getDevices = async (filters?: DeviceFilters) => {
     return response.data.data;
   } catch (error) {
     console.error('Error fetching devices:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -162,7 +167,7 @@ export const getDeviceGroups = async () => {
     return response.data.data as { groups: DeviceGroupSummary[] };
   } catch (error) {
     console.error('Error fetching device groups:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -174,7 +179,7 @@ export const getDeviceGroupById = async (groupId: string) => {
     return response.data.data as { group: DeviceGroupSummary };
   } catch (error) {
     console.error('Error fetching device group:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -191,7 +196,7 @@ export const createDeviceGroup = async (payload: {
     return response.data.data as { group: DeviceGroupSummary };
   } catch (error) {
     console.error('Error creating device group:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -211,7 +216,7 @@ export const updateDeviceGroup = async (
     return response.data.data as { group: DeviceGroupSummary };
   } catch (error) {
     console.error('Error updating device group:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -223,7 +228,7 @@ export const setDeviceGroupDevices = async (groupId: string, deviceIds: string[]
     return response.data.data as { group: DeviceGroupSummary };
   } catch (error) {
     console.error('Error updating device group membership:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -241,7 +246,7 @@ export const setDeviceGroupMembership = async (
     return response.data.data as { group: DeviceGroupSummary };
   } catch (error) {
     console.error('Error updating device group membership:', error)
-    throw new Error(error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error, ['error']))
   }
 }
 
@@ -253,7 +258,7 @@ export const deleteDeviceGroup = async (groupId: string) => {
     return response.data.data as { group: DeviceGroupSummary };
   } catch (error) {
     console.error('Error deleting device group:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -275,7 +280,7 @@ export const controlDevice = async (data: {
     return response.data?.data || {};
   } catch (error) {
     console.error('Error controlling device:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -291,7 +296,7 @@ export const getDevicesByRoom = async () => {
     return response.data.data;
   } catch (error) {
     console.error('Error fetching devices by room:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -307,7 +312,7 @@ export const getDeviceById = async (deviceId: string) => {
     return response.data.data;
   } catch (error) {
     console.error('Error fetching device by ID:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -328,7 +333,7 @@ export const getDeviceLockCodes = async (
     return response.data.data as LockCodeState;
   } catch (error) {
     console.error('Error fetching native lock PIN slots:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -344,7 +349,7 @@ export const setDeviceLockCode = async (
     return response.data.data as LockCodeState;
   } catch (error) {
     console.error('Error setting native lock PIN slot:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -356,7 +361,7 @@ export const deleteDeviceLockCode = async (deviceId: string, slot: number) => {
     return response.data.data as LockCodeState;
   } catch (error) {
     console.error('Error deleting native lock PIN slot:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -377,7 +382,7 @@ export const getDeviceLockCodeEvents = async (
     return response.data.data as { deviceId: string; deviceName: string; nodeId: number | null; events: LockCodeEvent[] };
   } catch (error) {
     console.error('Error fetching native lock PIN audit events:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -408,7 +413,7 @@ export const getDeviceEnergyHistory = async (
     };
   } catch (error) {
     console.error('Error fetching device energy history:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -424,7 +429,7 @@ export const createDevice = async (deviceData: any) => {
     return response.data.data;
   } catch (error) {
     console.error('Error creating device:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -440,7 +445,7 @@ export const updateDevice = async (deviceId: string, updateData: any) => {
     return response.data.data;
   } catch (error) {
     console.error('Error updating device:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -456,7 +461,7 @@ export const deleteDevice = async (deviceId: string) => {
     return response.data.data;
   } catch (error) {
     console.error('Error deleting device:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -472,6 +477,6 @@ export const getDeviceStats = async () => {
     return response.data.data;
   } catch (error) {
     console.error('Error fetching device statistics:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }

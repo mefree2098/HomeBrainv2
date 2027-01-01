@@ -36,7 +36,7 @@ import {
   SlidersHorizontal,
   RadioTower
 } from "lucide-react"
-import { getDeviceGroups, getDevices, controlDevice, type DeviceGroupSummary } from "@/api/devices"
+import { getDeviceGroups, getDevices, controlDevice, type DeviceGroupSummary, type DeviceRecord } from "@/api/devices"
 import { bulkUpdateAlexaDeviceExposuresBySource } from "@/api/alexa"
 import { getRooms } from "@/api/rooms"
 import { AddDeviceDialog } from "@/components/devices/AddDeviceDialog"
@@ -1244,10 +1244,10 @@ export function Devices({
   const [searchParams, setSearchParams] = useSearchParams()
   const { toast } = useToast()
   const { isAdmin } = useAuth()
-  const [devices, setDevices] = useState([])
+  const [devices, setDevices] = useState<DeviceRecord[]>([])
   const [deviceGroups, setDeviceGroups] = useState<DeviceGroupSummary[]>([])
   const [roomRegistryNames, setRoomRegistryNames] = useState<string[]>([])
-  const [roomDevices, setRoomDevices] = useState([])
+  const [roomDevices, setRoomDevices] = useState<{ name: string; devices: DeviceRecord[] }[]>([])
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState("")
   const [filterType, setFilterType] = useState("all")
@@ -1278,10 +1278,10 @@ export function Devices({
   } = useAlexaExposureRegistry(isAdmin)
   const [bulkAlexaSource, setBulkAlexaSource] = useState<string | null>(null)
 
-  const buildRoomsFromDevices = useCallback((deviceList: any[]) => {
-    const roomMap = new Map<string, any[]>()
+  const buildRoomsFromDevices = useCallback((deviceList: DeviceRecord[]) => {
+    const roomMap = new Map<string, DeviceRecord[]>()
 
-    deviceList.forEach((device: any) => {
+    deviceList.forEach((device) => {
       if (!device || !device._id || isHarmonyExcludedFromHomeBrain(device)) {
         return
       }
@@ -1859,12 +1859,12 @@ export function Devices({
       && matchesRoom
   }
 
-  const sortDevices = (deviceList: any[]) => {
+  const sortDevices = (deviceList: DeviceRecord[]) => {
     if (sortMode === 'default') {
       return deviceList
     }
 
-    return [...deviceList].sort((a: any, b: any) => {
+    return [...deviceList].sort((a, b) => {
       const sourceCompare = getDeviceSource(a).localeCompare(getDeviceSource(b))
       const roomCompare = getDeviceDisplayRoom(a).localeCompare(getDeviceDisplayRoom(b))
       const nameCompare = (a?.name || '').toString().localeCompare((b?.name || '').toString())
@@ -1892,7 +1892,7 @@ export function Devices({
   const filteredDevices = devices.filter(matchesDeviceFilters)
   const sortedFilteredDevices = sortDevices(filteredDevices)
   const filteredRoomDevices = roomDevices
-    .map((room: any) => ({
+    .map((room) => ({
       ...room,
       devices: sortDevices(
         (Array.isArray(room?.devices) ? room.devices : []).filter(matchesDeviceFilters)

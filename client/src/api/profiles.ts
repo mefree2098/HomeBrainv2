@@ -1,9 +1,29 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 // Request cache to prevent duplicate API calls during React StrictMode double-invocation
 const requestCache = new Map<string, { data: any; timestamp: number; promise?: Promise<any> }>();
 const CACHE_DURATION = 5000; // 5 seconds cache for development
 const IN_FLIGHT_REQUESTS = new Map<string, Promise<any>>();
+
+type UserProfilesResponse = { success: boolean; profiles: UserProfile[] };
+
+export type UserProfile = {
+  _id: string;
+  name: string;
+  active: boolean;
+  voiceId: string;
+  systemPrompt: string;
+  wakeWords: string[];
+  favorites?: { devices?: Array<string | { _id: string }>; scenes?: Array<string | { _id: string }> };
+  alexaMappings?: AlexaProfileMapping[];
+  alexaPreferences?: {
+    allowPersonalization?: boolean;
+    includeAudioFallbackText?: boolean;
+    preferredLocale?: string;
+    responseMode?: string;
+  };
+};
 
 export type AlexaProfileMapping = {
   personId?: string;
@@ -31,7 +51,7 @@ const logCacheStats = (operation: string) => {
 // Endpoint: GET /api/profiles
 // Request: {}
 // Response: { success: boolean, profiles: Array<{ _id: string, name: string, wakeWords: Array<string>, voiceId: string, systemPrompt: string, active: boolean }> }
-export const getUserProfiles = async () => {
+export const getUserProfiles = async (): Promise<UserProfilesResponse> => {
   const cacheKey = 'user-profiles';
   const now = Date.now();
   
@@ -56,7 +76,7 @@ export const getUserProfiles = async () => {
   // Create and track the promise globally
   const requestPromise = (async () => {
     try {
-      const response = await api.get('/api/profiles');
+      const response = await api.get<UserProfilesResponse>('/api/profiles');
       const data = response.data;
       
       // Update cache with successful response
@@ -70,7 +90,7 @@ export const getUserProfiles = async () => {
       // Remove failed request from cache
       requestCache.delete(cacheKey);
       console.error('Error fetching user profiles:', error);
-      throw new Error(error?.response?.data?.message || error.message);
+      throw new Error(requestErrorMessage(error, ['message']));
     } finally {
       // Always clean up in-flight tracking
       IN_FLIGHT_REQUESTS.delete(cacheKey);
@@ -123,7 +143,7 @@ export const createUserProfile = async (data: {
     return response.data;
   } catch (error) {
     console.error('Error creating user profile:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -142,7 +162,7 @@ export const updateUserProfile = async (profileId: string, data: any) => {
     return response.data;
   } catch (error) {
     console.error('Error updating user profile:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -192,7 +212,7 @@ export const getAvailableVoices = async () => {
       // Remove failed request from cache
       requestCache.delete(cacheKey);
       console.error('Error fetching available voices:', error);
-      throw new Error(error?.response?.data?.message || error.message);
+      throw new Error(requestErrorMessage(error, ['message']));
     } finally {
       // Always clean up in-flight tracking
       IN_FLIGHT_REQUESTS.delete(cacheKey);
@@ -216,7 +236,7 @@ export const getUserProfileById = async (profileId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching user profile by ID:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -235,7 +255,7 @@ export const deleteUserProfile = async (profileId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error deleting user profile:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -254,7 +274,7 @@ export const toggleProfileStatus = async (profileId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error toggling profile status:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -269,7 +289,7 @@ export const updateProfileUsage = async (profileId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error updating profile usage:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -285,7 +305,7 @@ export const addFavoriteDevice = async (profileId: string, deviceId: string) => 
     return response.data;
   } catch (error) {
     console.error('Error adding favorite device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -301,7 +321,7 @@ export const removeFavoriteDevice = async (profileId: string, deviceId: string) 
     return response.data;
   } catch (error) {
     console.error('Error removing favorite device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -317,7 +337,7 @@ export const addFavoriteScene = async (profileId: string, sceneId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error adding favorite scene:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -333,7 +353,7 @@ export const removeFavoriteScene = async (profileId: string, sceneId: string) =>
     return response.data;
   } catch (error) {
     console.error('Error removing favorite scene:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -348,7 +368,7 @@ export const getDashboardViews = async (profileId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching dashboard views:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -364,7 +384,7 @@ export const updateDashboardViews = async (profileId: string, views: Array<any>)
     return response.data;
   } catch (error) {
     console.error('Error updating dashboard views:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -379,7 +399,7 @@ export const getSecurityVisibleSensors = async (profileId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching synced security sensor visibility:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -395,7 +415,7 @@ export const updateSecurityVisibleSensors = async (profileId: string, sensorIds:
     return response.data;
   } catch (error) {
     console.error('Error updating synced security sensor visibility:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -423,7 +443,7 @@ export const getVoiceById = async (voiceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching voice details:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -438,6 +458,6 @@ export const getProfilesByWakeWord = async (wakeWord: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching profiles by wake word:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }

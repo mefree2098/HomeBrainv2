@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from "./api"
 
 export interface SenseMonitorOption {
@@ -210,7 +211,7 @@ export const getSenseStatus = async () => {
     return response.data as SenseStatusResponse
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -236,7 +237,7 @@ export const testSenseConnection = async (payload: {
     }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -246,7 +247,7 @@ export const configureSense = async (payload: SenseConfigurePayload) => {
     return response.data as SenseStatusResponse & { message: string }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -256,7 +257,7 @@ export const syncSense = async () => {
     return response.data as { success: boolean; message: string }
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }
 
@@ -268,6 +269,6 @@ export const getSenseDashboard = async (options: { hours?: number } = {}) => {
     return response.data as SenseDashboardPayload
   } catch (error) {
     console.error(error)
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message)
+    throw new Error(requestErrorMessage(error))
   }
 }

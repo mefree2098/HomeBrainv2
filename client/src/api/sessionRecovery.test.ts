@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const transport = vi.hoisted(() => ({
   reject: null as null | ((error: unknown) => Promise<unknown>),
   post: vi.fn(),
+  patch: vi.fn(),
 }));
 vi.mock('axios', async (original) => {
   const actual = await original<typeof import('axios')>();
@@ -12,6 +13,7 @@ vi.mock('axios', async (original) => {
       ...actual.default,
       create: () => ({
         post: transport.post,
+        patch: transport.patch,
         interceptors: {
           request: { use: vi.fn() },
           response: { use: (_accepted: unknown, rejected: (error: unknown) => Promise<unknown>) => { transport.reject = rejected; } },
@@ -20,7 +22,15 @@ vi.mock('axios', async (original) => {
     },
   };
 });
-import './api';
+import api from './api';
+
+it('forwards PATCH requests to the configured Axios client', async () => {
+  const data = { enabled: true };
+  transport.patch.mockResolvedValueOnce({ data });
+  const result = await api.patch<typeof data>('/api/test', data);
+  expect(transport.patch).toHaveBeenCalledWith('/api/test', data);
+  expect(result.data).toEqual(data);
+});
 
 describe('browser session recovery', () => {
   const removeItem = vi.fn();

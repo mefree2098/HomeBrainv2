@@ -12,6 +12,7 @@ import { Slider } from "@/components/ui/slider"
 import { cn } from "@/lib/utils"
 
 type DeviceLike = {
+  model?: string
   _id: string
   name: string
   type: string

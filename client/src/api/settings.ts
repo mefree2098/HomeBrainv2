@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 const getApiErrorMessage = (error: any) =>
@@ -13,7 +14,7 @@ export const getSettings = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -104,7 +105,7 @@ export const updateSettings = async (settings: {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -142,7 +143,7 @@ export const getSetting = async (key: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -156,7 +157,7 @@ export const testElevenLabsApiKey = async (apiKey: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -170,7 +171,7 @@ export const testOpenAIApiKey = async (apiKey: string, model?: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -184,7 +185,7 @@ export const testAnthropicApiKey = async (apiKey: string, model?: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -198,7 +199,7 @@ export const testLocalLLM = async (endpoint: string, model?: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -218,7 +219,7 @@ export const testLanWhisper = async (data: {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -308,7 +309,7 @@ export const testSmartThingsToken = async (token?: string, useOAuth?: boolean) =
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -322,7 +323,7 @@ export const getLLMPriorityList = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -336,6 +337,6 @@ export const updateLLMPriorityList = async (priorityList: string[]) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };

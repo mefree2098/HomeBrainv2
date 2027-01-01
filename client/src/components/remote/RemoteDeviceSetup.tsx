@@ -1,3 +1,4 @@
+import { requestFailure } from "@/api/requestError"
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -152,7 +153,7 @@ export function RemoteDeviceSetup({ onDeviceRegistered }: RemoteDeviceSetupProps
       console.error('Failed to register device:', error);
       toast({
         title: "Registration Failed",
-        description: error.message || "Failed to register remote device",
+        description: requestFailure(error).message || "Failed to register remote device",
         variant: "destructive"
       });
     } finally {

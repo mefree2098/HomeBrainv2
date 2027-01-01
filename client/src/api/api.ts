@@ -180,12 +180,9 @@ const api = {
   request: (config: AxiosRequestConfig) => {
     return localApi(config);
   },
-  get: (url: string, config?: AxiosRequestConfig) => {
-    return localApi.get(url, config);
-  },
-  post: (url: string, data?: any, config?: AxiosRequestConfig) => {
-    return localApi.post(url, data, config);
-  },
+  get: localApi.get,
+  post: localApi.post,
+  patch: localApi.patch,
   put: (url: string, data?: any, config?: AxiosRequestConfig) => {
     return localApi.put(url, mergeLiveSettingsInputValues(url, data), config);
   },

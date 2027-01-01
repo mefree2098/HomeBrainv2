@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 // Description: Toggle auto-discovery service on/off
@@ -11,7 +12,7 @@ export const toggleAutoDiscovery = async (enabled: boolean) => {
     return response.data;
   } catch (error) {
     console.error('Error toggling auto-discovery:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -26,7 +27,7 @@ export const getDiscoveryStatus = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching discovery status:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -41,7 +42,7 @@ export const getPendingDevices = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching pending devices:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -63,7 +64,7 @@ export const approvePendingDevice = async (
     return response.data;
   } catch (error) {
     console.error('Error approving pending device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -78,7 +79,7 @@ export const rejectPendingDevice = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error rejecting pending device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -93,6 +94,6 @@ export const clearAllPendingDevices = async () => {
     return response.data;
   } catch (error) {
     console.error('Error clearing pending devices:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };

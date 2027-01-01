@@ -30,6 +30,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { AlexaDeviceSummary } from "@/api/alexa";
 import type { DeviceGroupSummary } from "@/api/devices";
 import type { Workflow, WorkflowAction, WorkflowActionTarget, WorkflowTriggerType } from "@/api/workflows";
+import { buildGraph } from "./workflowGraph";
 import {
   getReachyMiniCapabilities,
   getReachyMiniDeviceId,
@@ -919,7 +920,7 @@ function isTriggeringDeviceTarget(target: WorkflowActionTarget | undefined) {
   }
 
   const kind = typeof target.kind === "string" ? target.kind : target.type;
-  const key = typeof target.key === "string" ? target.key : target.contextKey;
+  const key = "key" in target && typeof target.key === "string" ? target.key : "contextKey" in target ? target.contextKey : undefined;
   return String(kind || "").toLowerCase() === "context" && key === "triggeringDeviceId";
 }
 
@@ -961,7 +962,7 @@ function isDeviceGroupTarget(target: WorkflowActionTarget | undefined) {
   }
 
   const kind = String(target.kind || target.type || "").toLowerCase();
-  const group = String(target.group || target.name || target.label || target.value || "").trim();
+  const group = getDeviceGroupNameFromFields(target);
   return (kind === "device_group" || kind === "group") && Boolean(group);
 }
 
@@ -977,12 +978,16 @@ function getDeviceGroupName(target: WorkflowActionTarget | undefined) {
     return null;
   }
 
-  const group = String((target as Record<string, unknown>).group
-    || (target as Record<string, unknown>).name
-    || (target as Record<string, unknown>).label
-    || (target as Record<string, unknown>).value
+  return getDeviceGroupNameFromFields(target) || null;
+}
+
+function getDeviceGroupNameFromFields(target: WorkflowActionTarget | undefined) {
+  if (!target || typeof target !== "object" || Array.isArray(target)) return "";
+  return String(("group" in target && target.group)
+    || ("name" in target && target.name)
+    || ("label" in target && target.label)
+    || ("value" in target && target.value)
     || "").trim();
-  return group || null;
 }
 
 function getDeviceGroupTargetSelectValue(group: string) {
@@ -1168,50 +1173,6 @@ function buildDeviceStateTriggerConditions(device: DeviceLite | undefined, previ
     state: preferredOption.kind === "boolean" && preferredOption.key === "status" ? "on" : undefined,
     forSeconds: Math.max(0, Number(previousForSeconds) || 0)
   }
-}
-
-function buildGraph(triggerType: WorkflowTriggerType, actions: WorkflowAction[]) {
-  const nodes = [
-    {
-      id: "trigger-1",
-      type: "trigger",
-      label: `Trigger: ${triggerType}`,
-      data: { triggerType },
-      position: { x: 60, y: 48 }
-    }
-  ];
-  const edges = [];
-  let previous = "trigger-1";
-  actions.forEach((action, index) => {
-    const id = `action-${index + 1}`;
-    const visualType =
-      action.type === "device_control" || action.type === "reachy_action"
-        ? "device_action"
-        : action.type === "scene_activate"
-          ? "scene_action"
-          : action.type === "alexa_speak"
-            ? "notification"
-            : action.type;
-    nodes.push({
-      id,
-      type: visualType,
-      label: `${index + 1}. ${action.type.replace(/_/g, " ")}`,
-      data: {
-        actionType: action.type,
-        target: action.target,
-        parameters: action.parameters || {}
-      },
-      position: { x: 60, y: 160 + index * 120 }
-    });
-    edges.push({
-      id: `edge-${previous}-${id}`,
-      source: previous,
-      target: id,
-      label: ""
-    });
-    previous = id;
-  });
-  return { nodes, edges };
 }
 
 function getHarmonyCommandOptions(device: DeviceLite | null | undefined) {
