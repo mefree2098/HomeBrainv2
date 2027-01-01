@@ -177,6 +177,9 @@ class RobotController:
         self._cancel_epoch = 0
         self._motion_revision = 0
         self._conversation_head: tuple[tuple[int, int], np.ndarray] | None = None
+        self.motion_fault: str | None = None
+        self._last_backend_tick: float | None = None
+        self._backend_progress = time.monotonic()
         self.motor_mode = "unknown"
         self.sleeping = False
         self.face_tracking = False
@@ -222,11 +225,11 @@ class RobotController:
         return applied
 
     def _apply_idle_motion(self) -> None:
-        enabled = self._idle_requested and not self.tracking.paused
+        enabled = self.motion_fault is None and self._idle_requested and not self.tracking.paused
         if enabled == self.idle_motion_enabled:
             return
         if not enabled:
-            self._clear_conversation_head()
+            self._clear_conversation_head(restore_pose=False)
         method = getattr(self.robot, "enable_wobbling" if enabled else "disable_wobbling", None)
         if callable(method):
             method()
@@ -473,12 +476,17 @@ class RobotController:
             "set_microphone_volume": self._set_microphone_volume,
         }
         is_motion = command.action in self.MOTION_ACTIONS
+        disabling = command.action == "set_motor_mode" and command.parameters.get("mode") == "disabled"
+        if self.motion_fault and (is_motion or command.action == "start_face_tracking") and not disabling:
+            return self._failure(command, "rejected", self.motion_fault)
         if self.sleeping and is_motion and command.action not in {"wake", "sleep", "set_motor_mode"}:
             return self._failure(command, "rejected", "wake the robot before moving it")
         if is_motion:
             with self._cancel_lock:
+                if self.motion_fault and not disabling:
+                    return self._failure(command, "rejected", self.motion_fault)
                 self._motion_revision += 1
-                self._clear_conversation_head()
+                self._clear_conversation_head(restore_pose=not disabling)
             self.active_motion = command.action
             if motion_token is None and self.motion is not None:
                 admit = getattr(self.motion, "admit", None)
@@ -574,13 +582,66 @@ class RobotController:
         value = getattr(self._motion_context, "token", None)
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
+    def check_motion_health(self) -> str | None:
+        """Watch the physical control loop independently of HomeBrain WebSocket heartbeats."""
+        if self.motion_fault:
+            return self.motion_fault
+        now = time.monotonic()
+        try:
+            status = self.robot.client.get_status(wait=False)
+            backend = status.backend_status
+        except (AttributeError, AssertionError, ConnectionClosed, OSError, RuntimeError):
+            status = backend = None
+        tick = getattr(backend, "last_alive", None)
+        if getattr(status, "error", None) or getattr(backend, "error", None):
+            fault = "Reachy daemon or motor backend reported an error. Motion inhibited."
+        elif getattr(status, "simulation_enabled", False) or getattr(status, "mockup_sim_enabled", False):
+            return None
+        elif getattr(backend, "ready", False) and tick is not None and tick != self._last_backend_tick:
+            self._last_backend_tick = tick
+            self._backend_progress = now
+            return None
+        elif now - self._backend_progress >= 5:
+            fault = "Reachy motor feedback stalled. Motion inhibited."
+        else:
+            return None
+
+        # Latch through reconnections. Never replay the last head target or a shutdown pose.
+        with self._cancel_lock:
+            self.motion_fault = fault
+            self._cancel_epoch += 1
+            self._conversation_head = None
+            self.idle_motion_enabled = False
+        try:
+            self.tracking.set_paused(True)
+        except PerceptionError:
+            self.motion_fault += " Tracker stop unconfirmed."
+        # Cancel motion independently so a failed adapter cannot prevent the other stops.
+        # Leave the speech player and microphone available for non-motion requests.
+        for owner, method in (
+            (self.robot, "disable_wobbling"), (self.robot, "cancel_move"), (self.motion, "stop")
+        ):
+            stop = getattr(owner, method, None)
+            if callable(stop):
+                try:
+                    stop()
+                except Exception:
+                    self.motion_fault += f" {method} unconfirmed."
+        return self.motion_fault
+
     def _reported_motor_mode(self, *, wait: bool = False) -> str | None:
         try:
             status = self.robot.client.get_status(wait=wait)
-            mode = status.backend_status.motor_control_mode
+            backend = status.backend_status
+            if (
+                getattr(status, "error", None) or getattr(backend, "error", None)
+                or not getattr(backend, "ready", True)
+            ):
+                return None
+            mode = backend.motor_control_mode
             value = getattr(mode, "value", mode)
             return value if isinstance(value, str) and value in self.MOTOR_MODES else None
-        except (AttributeError, AssertionError, OSError, RuntimeError):
+        except (AttributeError, AssertionError, ConnectionClosed, OSError, RuntimeError):
             return None
 
     def restore_sleep_if_parked(self) -> bool:
@@ -611,6 +672,8 @@ class RobotController:
                 if pose.shape != (2,) or not np.isfinite(pose).all():
                     return None
                 self._clear_conversation_head()
+                # Revoke any prior idle animator before yielding to a wake or speech gesture.
+                self._motion_revision += 1
                 token = (self._cancel_epoch, self._motion_revision)
                 return token, np.clip(pose, -math.pi / 2, math.pi / 2)
         except (AttributeError, AssertionError, OSError, RuntimeError, TypeError, ValueError):
@@ -653,7 +716,7 @@ class RobotController:
                 if antennas is not None:
                     self.robot.set_target_antenna_joint_positions(antennas.tolist())
                 return True
-        except (AttributeError, ConnectionClosed, OSError, RuntimeError):
+        except (AttributeError, AssertionError, ConnectionClosed, OSError, RuntimeError, ValueError):
             return False
         finally:
             self._lock.release()
@@ -672,10 +735,13 @@ class RobotController:
 
     def end_conversation_motion(self, token: tuple[int, int]) -> None:
         with self._cancel_lock:
-            if token == (self._cancel_epoch, self._motion_revision):
+            current = token == (self._cancel_epoch, self._motion_revision)
+            if current:
                 self._motion_revision += 1
             if self._conversation_head is not None and self._conversation_head[0] == token:
-                self._clear_conversation_head()
+                self._clear_conversation_head(
+                    restore_pose=current and self._conversation_motion_enabled()
+                )
 
     def _stop(self, _parameters: Mapping[str, Any]) -> dict[str, Any]:
         motion_result: dict[str, Any] = {"cancelled": False, "uuid": None}
@@ -759,6 +825,8 @@ class RobotController:
 
     def _resume_autonomy(self) -> None:
         with self._cancel_lock:
+            if self.motion_fault:
+                return
             self.tracking.set_paused(False)
             self.face_tracking = self.tracking.active
             self._apply_idle_motion()
@@ -1061,7 +1129,9 @@ class RobotController:
 
         first_error: Exception | None = None
         try:
-            if policy == "sleep":
+            if self.motion_fault:
+                self._stop({})
+            elif policy == "sleep":
                 self._sleep({})
             elif policy == "neutral" and not self.sleeping and self.motor_mode != "disabled":
                 self._stop({})

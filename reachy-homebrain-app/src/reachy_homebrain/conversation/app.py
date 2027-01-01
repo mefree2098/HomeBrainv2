@@ -113,8 +113,12 @@ class WakeConversationClient(HomeBrainClient):
         super().__init__(*args, **kwargs)
         if self.controller.restore_sleep_if_parked():
             LOGGER.info("Restored sleep mode from the robot's parked head and disabled motors")
-        else:
-            app_lifecycle.wake_up_if_sleeping(self.robot, LOGGER)
+        # A companion restart is not permission to energize motors or replay a wake pose.
+        # The daemon can outlive a crashed companion and retain its tracking and audio offsets.
+        for method in ("stop_head_tracking", "disable_wobbling"):
+            reset = getattr(self.robot, method, None)
+            if callable(reset):
+                reset()
         self.verifier_path = verifier_path
         self.verifier: WakeVerifier | None = None
         self.handler = WakeSpeechHandler(
@@ -313,6 +317,7 @@ class WakeConversationClient(HomeBrainClient):
             asyncio.create_task(self._transcription_loop()),
             asyncio.create_task(self.stream.play_loop()),
             asyncio.create_task(self._animate_conversation()),
+            asyncio.create_task(self._motion_watchdog()),
             asyncio.create_task(self._ambient_loop()),
             asyncio.create_task(self._mirror_loop()),
             asyncio.create_task(super()._audio_loop(stop_event)),
@@ -437,6 +442,16 @@ class WakeConversationClient(HomeBrainClient):
                 finally:
                     self.mirror = None
                 await asyncio.sleep(3)
+
+    async def _motion_watchdog(self) -> None:
+        reported = False
+        while True:
+            fault = await asyncio.to_thread(self.controller.check_motion_health)
+            if fault and not reported:
+                LOGGER.error("Reachy motion inhibited: %s", fault)
+                await self.emit_event("error", {"component": "motion", "message": fault})
+                reported = True
+            await asyncio.sleep(1)
 
     async def _ambient_loop(self) -> None:
         last_idle = time.monotonic()
@@ -808,8 +823,8 @@ class WakeConversationClient(HomeBrainClient):
             ):
                 self._request_voice_motion("wake", phrase)
             return
-        if not self.wake_monitor_reported:
-            LOGGER.info("Local wake monitoring is receiving microphone audio")
+        if not self.wake_monitor_reported and any(pcm):
+            LOGGER.info("Local wake monitoring is receiving non-silent microphone audio")
             self.wake_monitor_reported = True
         if self.private_capture is not None:
             self.private_capture.feed(pcm)

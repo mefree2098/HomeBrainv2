@@ -30,7 +30,7 @@ from .wakeword import WakeWordRuntime
 
 LOGGER = logging.getLogger(__name__)
 MICROPHONE_STALL_SECONDS = 3.0
-SLEEP_DIGITAL_SILENCE_SECONDS = 8.0
+DIGITAL_SILENCE_SECONDS = 8.0
 MICROPHONE_RETRY_SECONDS = 10.0
 
 
@@ -1191,7 +1191,7 @@ class HomeBrainClient:
                 # buffers. Still feed silence to the decoder to finish speech.
                 # Try once per outage so a muted input cannot cause a restart loop.
                 digital_silence = (
-                    bool(pcm) and self.controller.sleeping
+                    bool(pcm)
                     and self._privacy["wakeWordEnabled"] and not any(pcm)
                 )
                 if pcm and not digital_silence:
@@ -1202,7 +1202,7 @@ class HomeBrainClient:
                 missing = not pcm and now - last_audio_at >= MICROPHONE_STALL_SECONDS
                 stuck = (
                     digital_silence and not recovering
-                    and now - last_audio_at >= SLEEP_DIGITAL_SILENCE_SECONDS
+                    and now - last_audio_at >= DIGITAL_SILENCE_SECONDS
                 )
                 if (missing or stuck) and now >= next_recovery_at:
                     if await self._set_audio_recording(False, generation=generation):

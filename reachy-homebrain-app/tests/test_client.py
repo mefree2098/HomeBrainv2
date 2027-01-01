@@ -308,15 +308,16 @@ async def test_a_stalled_microphone_reopens_and_processes_new_frames(config, rob
 
 
 @pytest.mark.parametrize("wake_enabled", (True, False))
-async def test_sleep_recovers_zero_buffers_once_only_when_listening(config, robot, monkeypatch, wake_enabled):
+@pytest.mark.parametrize("sleeping", (True, False))
+async def test_recovers_zero_buffers_once_when_listening(config, robot, monkeypatch, wake_enabled, sleeping):
     import asyncio
     import threading
 
-    monkeypatch.setattr("reachy_homebrain.client.SLEEP_DIGITAL_SILENCE_SECONDS", 0)
+    monkeypatch.setattr("reachy_homebrain.client.DIGITAL_SILENCE_SECONDS", 0)
     monkeypatch.setattr("reachy_homebrain.client.MICROPHONE_RETRY_SECONDS", 0)
     client, _ = make_client(config, robot)
     client.authenticated.set()
-    client.controller.sleeping = True
+    client.controller.sleeping = sleeping
     await client._apply_robot_config({"microphoneEnabled": True, "wakeWordEnabled": wake_enabled})
     robot.media.calls.clear()
     stop = threading.Event()

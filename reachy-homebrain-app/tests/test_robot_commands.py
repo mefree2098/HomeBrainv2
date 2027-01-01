@@ -172,7 +172,7 @@ def test_asymmetric_antenna_preset_uses_sdk_right_left_order(
     assert np.rad2deg(kwargs["antennas"]).tolist() == pytest.approx([5.0, 40.0])
 
 
-def test_conversation_motion_blends_with_tracking_and_yields_to_speech_and_manual_motion(
+def test_conversation_motion_pauses_tracking_and_yields_to_speech_and_manual_motion(
     controller, robot,
 ):
     backend = SimpleNamespace(motor_control_mode="enabled")
@@ -190,7 +190,7 @@ def test_conversation_motion_blends_with_tracking_and_yields_to_speech_and_manua
     angles = rest + np.array([0.2, -0.2])
     offset = (1.0, -3.2)
     assert controller.set_conversation_motion(token, angles, offset)
-    assert robot.calls[-3:-1] == [("start_head_tracking", 0.0), ("start_head_tracking", 0.55)]
+    assert robot.calls[-2] == ("start_head_tracking", 0.0)
     kind, target = robot.calls[-1]
     assert kind == "conversation_pose"
     assert not np.allclose(target["head"], base)
@@ -270,3 +270,52 @@ def test_state_exposes_canonical_doa_and_awake_fields(controller: RobotControlle
     assert state["activeApp"] == "reachy-homebrain-app"
     assert state["speechDirection"] == pytest.approx(90.0)
     assert state["speechDetected"] is True
+
+
+@pytest.mark.parametrize("failure", ["stale", "backend", "daemon"])
+def test_motor_fault_inhibits_autonomy_and_cancels_without_replaying_pose(controller, robot, failure):
+    backend = SimpleNamespace(motor_control_mode="enabled", ready=True, last_alive=10, error=None)
+    status = SimpleNamespace(backend_status=backend, error=None)
+    robot.client.get_status = lambda *, wait: status
+    robot.set_target = lambda **target: robot._record("pose", target)
+    robot.set_target_head_pose = lambda pose: robot._record("restore_head", pose)
+    robot.get_current_head_pose = lambda: np.eye(4)
+    controller.tracking.request("explicit", 1)
+    controller.apply_operational_settings({"idleMotionEnabled": True})
+    assert controller.check_motion_health() is None
+    controller._backend_progress -= 6
+    backend.last_alive += 1
+    assert controller.check_motion_health() is None
+    idle, _ = controller.begin_conversation_motion()
+    speech, _ = controller.begin_conversation_motion()
+    assert not controller.set_conversation_motion(idle, None, (1, 1))
+    assert controller.set_conversation_motion(speech, None, (1, 1))
+    robot.calls.clear()
+    if failure == "backend":
+        backend.error = "fault"
+    elif failure == "daemon":
+        status.error = "fault"
+    else:
+        controller._backend_progress -= 6
+    assert controller.check_motion_health()
+    controller.end_conversation_motion(speech)
+    assert not controller.tracking.active and not controller.idle_motion_enabled
+    assert ("disable_wobbling", None) in robot.calls
+    assert ("cancel_move", None) in robot.calls
+    assert ("stop_head_tracking", None) in robot.calls
+    assert ("stop_playing", None) not in robot.media.calls
+    backend.last_alive += 1
+    status.error = backend.error = None
+    assert controller.check_motion_health()
+    controller.configure_privacy(
+        camera_enabled=True, speech_direction_enabled=True, face_tracking_default=True
+    )
+    controller.apply_operational_settings({"idleMotionEnabled": True})
+    assert not controller.tracking.active and not controller.idle_motion_enabled
+    assert not controller.begin_conversation_motion()
+    for action in ("wake", "look", "start_face_tracking"):
+        assert controller.execute_message(command(action, action))["status"] == "rejected"
+    controller.apply_safe_policy("sleep")
+    unexpected = {"restore_head", "goto_sleep", "enable_motors", "goto_target"}
+    assert not any(name in unexpected for name, _ in robot.calls)
+    assert controller.execute_message(command("stop", "stop"))["success"]

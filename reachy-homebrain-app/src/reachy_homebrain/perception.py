@@ -73,7 +73,7 @@ class TrackingCoordinator:
             self._reconcile()
 
     def blend_conversation_motion(self, enabled: bool) -> None:
-        """Blend active face tracking with the conversation gesture."""
+        """Suspend visual steering while the companion owns the head target."""
         with self._lock:
             self._conversation_motion = enabled
             self._reconcile()
@@ -111,15 +111,12 @@ class TrackingCoordinator:
             self._applied_weight = None
             return
         if self._conversation_motion:
-            desired = min(desired, 0.55)
+            desired = 0.0
         if self._applied_weight == desired:
             return
         start = getattr(self.robot, "start_head_tracking", None)
         if not callable(start):
             raise PerceptionError("presence tracking is unavailable")
-        if self._conversation_motion and self._applied_weight is not None and self._applied_weight > desired:
-            # Clear the last full-strength aim. Reachy applies the new weight on its next face detection.
-            start(weight=0.0)
         start(weight=desired)
         self._applied_weight = desired
 
