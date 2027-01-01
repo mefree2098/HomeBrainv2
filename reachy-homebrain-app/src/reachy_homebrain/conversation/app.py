@@ -35,6 +35,7 @@ from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.client import HomeBrainClient
 
 from .biometrics import BiometricModels, pack_vector
+from .call import LocalCall
 from .gestures import HeadGesture
 from .household import (
     CAPTURE_SECONDS,
@@ -124,6 +125,9 @@ class WakeConversationClient(HomeBrainClient):
         )
         self.handler.deps.homebrain_config = self.config
         self.personality = {}
+        self.call: LocalCall | None = None
+        self.call_task = None
+        self.calls_enabled = False
         self.mirror = None
         self.ambient_busy = False
         self.identity_models: BiometricModels | None = None
@@ -195,6 +199,8 @@ class WakeConversationClient(HomeBrainClient):
 
     def capability_ids(self) -> list[str]:
         capabilities = super().capability_ids()
+        if self.verifier is not None and "camera" in capabilities and "audio_output" in capabilities:
+            capabilities.append("local_call")
         if self.verifier is not None and self.identity_models is not None:
             capabilities.append("household_identity")
         return capabilities
@@ -327,9 +333,39 @@ class WakeConversationClient(HomeBrainClient):
             await self.handler.shutdown()
             self.robot.media.stop_playing()
 
+    def _end_call(self):
+        if self.call is not None:
+            self.call = None
+            self.call_task.cancel()
+            self._invalidate_voice_turn()
+
+    async def handle_message(self, message: dict) -> None:
+        if message.get("type") == "call_invite":
+            ticket = message.get("ticket")
+            if (
+                isinstance(ticket, str) and len(ticket) == 36 and self.calls_enabled
+                and self.config.http_base_url.startswith("https://") and self._accept_wake()
+                and self._privacy["cameraEnabled"] and self._privacy["snapshotEnabled"]
+                and self.verifier and self.call is None and not self.controller.sleeping
+                and not self.handler.reply_wake_word and not self.handler.playback_pending_frames
+                and not self.ambient_busy and not self._tts_lock.locked()
+                and time.monotonic() > max(self.rearm_at, self.handler.playback_until)
+            ):
+                self._invalidate_voice_turn()
+                self.call = LocalCall(self, ticket, ready_chime())
+                self.call_task = asyncio.create_task(self.call.run(), name="reachy-local-call")
+                self._message_tasks.add(self.call_task)
+                self.call_task.add_done_callback(self._message_task_done)
+            return
+        if self.call is not None and message.get("type") in {"tts_response", "command_processing"}:
+            return
+        await super().handle_message(message)
+
     async def _apply_robot_config(self, settings) -> None:
+        self.calls_enabled = False
         self.personality = {}
         await super()._apply_robot_config(settings)
+        self.calls_enabled = isinstance(settings, dict) and settings.get("callsEnabled") is True
         if isinstance(settings, dict) and isinstance(settings.get("personality"), dict):
             self.personality = settings["personality"]
 
@@ -346,7 +382,7 @@ class WakeConversationClient(HomeBrainClient):
         if p is not self.personality or not p.get("enabled") or not self._accept_wake():
             return False
         return (
-            not self._quiet(p) and self.mirror is None
+            self.call is None and not self._quiet(p) and self.mirror is None
             and not self.controller.sleeping and not self._tts_lock.locked()
             and self.handler.reply_wake_word is None and self.follow_up is None
             and self.wake_candidate is None and self.confirmation is None
@@ -356,7 +392,7 @@ class WakeConversationClient(HomeBrainClient):
 
     def _watching(self, p: dict) -> bool:
         return bool(
-            p is self.personality and p.get("enabled") and p.get("mirror")
+            self.call is None and p is self.personality and p.get("enabled") and p.get("mirror")
             and self.authenticated.is_set() and not self._privacy_transition and not self._privacy_fault
             and not self._update_quiescing and not self.sleep_transition.locked()
             and self._privacy["cameraEnabled"] and self._privacy["presenceDetectionEnabled"]
@@ -593,6 +629,7 @@ class WakeConversationClient(HomeBrainClient):
             await asyncio.sleep(2)
 
     def _disable_software_privacy(self) -> None:
+        self._end_call()
         self._invalidate_voice_turn()
         super()._disable_software_privacy()
 
@@ -698,6 +735,8 @@ class WakeConversationClient(HomeBrainClient):
         task.add_done_callback(self._message_task_done)
 
     async def _execute_robot_command(self, message: dict, action: str) -> dict:
+        if action in {"stop", "sleep", "wake", "release_app"}:
+            self._end_call()
         if action == "stop":
             self._invalidate_voice_turn()
         if action not in {"sleep", "wake"}:
@@ -740,6 +779,9 @@ class WakeConversationClient(HomeBrainClient):
             return result
 
     async def _on_pcm(self, pcm: bytes) -> None:
+        if self.call is not None:
+            self.call.ingest(pcm)
+            return
         if self.verifier is None or self.wake_word is None or not self._accept_wake():
             return
         now = time.monotonic()

@@ -11,6 +11,7 @@ const reachyMiniService = require('../services/reachyMiniService');
 const reachyMiniPackageService = require('../services/reachyMiniPackageService');
 const reachySnapshotService = require('../services/reachySnapshotService');
 const reachyConversationService = require('../services/reachyConversationService');
+const calls = require('../services/reachyCallService');
 const reachyHousehold = require('../services/reachyHouseholdService');
 const deviceService = require('../services/deviceService');
 const reachyLocalModelService = require('../services/reachyLocalModelService');
@@ -842,6 +843,49 @@ router.post('/:deviceId/household/approval/:id', commandRateLimit, admin, async 
     return res.json({ success: true, ...result });
   } catch (error) {
     return sendError(res, error, 'Could not complete the door request.');
+  }
+});
+
+const callInvites = rateLimit({ windowMs: 60000, limit: 3, standardHeaders: true, legacyHeaders: false });
+function privateCall(req, res, next) {
+  res.setHeader('Cache-Control', 'private, no-store, no-transform');
+  if (!req.secure || !req.is('application/json')) {
+    return res.status(403).json({ success: false, message: 'Calls require HTTPS and JSON.' });
+  }
+  return next();
+}
+
+router.post('/:deviceId/calls/start', privateCall, admin, callInvites, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const id = String(device._id);
+    const result = calls.start(device, String(req.user._id ?? req.user.id),
+      reachyMiniService.bindCommandConnection(id), message => reachyMiniService.voiceWebSocket.sendMessage(id, message));
+    return res.json(result);
+  } catch (error) {
+    return sendError(res, error, 'Unable to start call.');
+  }
+});
+
+router.post('/:deviceId/calls/viewer', privateCall, admin, (req, res) => {
+  try {
+    return res.json(calls.exchange(req.params.deviceId, req.body, String(req.user._id ?? req.user.id)));
+  } catch (error) {
+    return sendError(res, error, 'Unable to continue call.');
+  }
+});
+
+router.post('/:deviceId/calls/robot', privateCall, async (req, res) => {
+  try {
+    const device = await authorizeSteadyReachyDevice(req, res);
+    if (!device) return;
+    if (!calls.allowed(device)) {
+      calls.end(device._id);
+      throw problem(403, 'Calling permission changed.');
+    }
+    return res.json(calls.exchange(String(device._id), req.body, null));
+  } catch (error) {
+    return sendError(res, error, 'Unable to continue call.');
   }
 });
 

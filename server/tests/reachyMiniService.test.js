@@ -89,6 +89,7 @@ test('safe Reachy settings default camera and high-risk voice controls off', () 
   const settings = normalizeSafeSettings();
   assert.equal(settings.cameraEnabled, false);
   assert.equal(settings.snapshotEnabled, false);
+  assert.equal(settings.callsEnabled, false);
   assert.equal(settings.allowHighRiskVoiceActions, false);
   assert.equal(settings.speechDirectionEnabled, false);
   assert.equal(settings.idleMotionEnabled, false);

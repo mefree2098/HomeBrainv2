@@ -53,6 +53,7 @@ export const defaultPersonality = {
 }
 
 export interface ReachyMiniSettings {
+  callsEnabled?: boolean
   personality?: typeof defaultPersonality
   wakeWordEnabled?: boolean
   microphoneEnabled?: boolean
