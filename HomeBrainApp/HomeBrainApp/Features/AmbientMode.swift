@@ -132,6 +132,7 @@ struct AmbientSettings: View {
 }
 
 struct AmbientReadings: Equatable {
+    var security = AmbientSecurity.unavailable
     var inside: Double?
     var outside: Double?
     var condition = ""
@@ -258,6 +259,9 @@ private struct AmbientDisplay: View {
                         Text(tick.date, style: .time)
                             .font(.system(size: unit * 0.118, weight: .thin, design: .rounded))
                             .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+                        if scene == .earth {
+                            EarthSecurityBadge(reading: data.security, unit: unit)
+                        }
                         if climate {
                             HStack(spacing: unit * 0.05) {
                                 temperature("INSIDE", data.inside, unit)
@@ -298,6 +302,49 @@ private struct AmbientDisplay: View {
                 Text(label).tracking(2).font(.system(size: unit * 0.016, weight: .semibold)).opacity(0.72)
                 Text("\(value, specifier: "%.0f")°F").font(.system(size: unit * 0.045, weight: .light))
             }
+        }
+    }
+}
+
+private struct EarthSecurityBadge: View {
+    let reading: AmbientSecurity
+    let unit: CGFloat
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { tick in
+            let state = reading.state(at: tick.date)
+            let style = appearance(state)
+            HStack(spacing: unit * 0.018) {
+                Image(systemName: style.symbol)
+                    .font(.system(size: unit * 0.049, weight: .semibold))
+                    .foregroundStyle(style.color)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("SECURITY")
+                        .font(.system(size: unit * 0.017, weight: .bold))
+                        .tracking(2).foregroundStyle(style.color)
+                    Text(state.rawValue)
+                        .font(.system(size: unit * 0.048, weight: .bold, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.72)
+                }
+            }
+            .padding(.horizontal, unit * 0.024)
+            .padding(.vertical, unit * 0.016)
+            .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: unit * 0.026))
+            .overlay(RoundedRectangle(cornerRadius: unit * 0.026).stroke(style.color.opacity(0.65), lineWidth: 1.5))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Security, \(state.rawValue)")
+            .accessibilityIdentifier("earth-security-status")
+        }
+    }
+
+    private func appearance(_ state: AmbientSecurity.State) -> (symbol: String, color: Color) {
+        switch state {
+        case .armed, .home, .stay, .away: ("lock.shield.fill", .mint)
+        case .disarmed: ("lock.open.fill", .cyan)
+        case .alarm: ("exclamationmark.triangle.fill", Color(red: 1, green: 0.35, blue: 0.31))
+        case .arming, .disarming: ("timer", .yellow)
+        case .stale: ("clock.badge.exclamationmark", .orange)
+        case .unknown, .unavailable: ("exclamationmark.shield", .orange)
         }
     }
 }

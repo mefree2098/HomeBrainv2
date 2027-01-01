@@ -883,7 +883,7 @@ struct DashboardView: View {
 
     @State private var isLoading = true
     @State private var isDashboardLoadInFlight = false
-    @State private var isSecurityStatusRefreshInFlight = false
+    @State private var activeSecurityRefresh: Int?
     @State private var securityStatusRefreshSequence = 0
     @State private var errorMessage: String?
 
@@ -940,6 +940,7 @@ struct DashboardView: View {
     @State private var deviceEnergySamplesByDeviceID: [String: [DashboardDeviceEnergySample]] = [:]
     @State private var deviceEnergyLoadingDeviceIDs: Set<String> = []
     @Environment(AmbientFeed.self) private var ambientFeed: AmbientFeed?
+    @State private var ambientSecurity = AmbientSecurity.unavailable
     @State private var ambientWeather: DashboardWeatherSnapshot?
     @AppStorage("ambient.scene") private var ambientScene = AmbientScene.earth
     @State private var weatherByWidgetID: [String: DashboardWeatherSnapshot] = [:]
@@ -1515,6 +1516,9 @@ struct DashboardView: View {
                 guard !Task.isCancelled else { break }
                 await refreshDashboardDevicesFromAPI()
             }
+        }
+        .onChange(of: dashboardSecurityRefreshTaskKey) {
+            if !previewMode { ambientSecurity = .unavailable }
         }
         .task(id: dashboardSecurityRefreshTaskKey) {
             guard !previewMode, scenePhase == .active, session.accessToken != nil else { return }
@@ -7362,6 +7366,11 @@ struct DashboardView: View {
             scenes = UIPreviewData.scenes.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             voiceDevices = UIPreviewData.voiceDevices
             securityStatus = Self.previewSecurityAlarmState() ?? "Disarmed"
+            let fixture = UserDefaults.standard.string(forKey: "ui-preview-security-state") ?? securityStatus
+            ambientSecurity = AmbientSecurity(response: [
+                "success": true,
+                "status": ["alarmState": fixture == "expiring" ? "disarmed" : fixture, "isOnline": fixture != "offline"]
+            ], requestedAt: Date.now.addingTimeInterval(fixture == "expiring" ? -35 : 0))
             securitySensors = [
                 DashboardSecuritySensorItem(
                     id: "preview-front-door-sensor",
@@ -7507,11 +7516,13 @@ struct DashboardView: View {
         errorMessage = nil
         infoMessage = nil
 
+        let securityLoadSequence = nextSecurityStatusRefreshSequence()
+        let securityRequestKey = dashboardSecurityRefreshTaskKey
+        let requestedAt = Date.now
         do {
             async let devicesTask = session.apiClient.get("/api/devices")
             async let scenesTask = session.apiClient.get("/api/scenes")
             async let voiceTask = session.apiClient.get("/api/voice/devices")
-            let securityLoadSequence = nextSecurityStatusRefreshSequence()
             async let securityTask = session.apiClient.get("/api/security-alarm/status", query: freshSecurityStatusQueryItems())
             async let profilesTask = session.apiClient.get("/api/profiles")
 
@@ -7537,7 +7548,7 @@ struct DashboardView: View {
             scenes = sceneList.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             voiceDevices = voiceList.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             if isCurrentSecurityStatusRefresh(securityLoadSequence) {
-                applySecurityStatusResponse(securityResponse)
+                applySecurityStatusResponse(securityResponse, requestedAt: requestedAt, requestKey: securityRequestKey)
             }
             applyFavoriteContext(favoritesContext)
             dashboardProfileId = dashboardContext.profileId ?? favoritesContext.profileId
@@ -7556,6 +7567,9 @@ struct DashboardView: View {
         } catch {
             guard !isExpectedCancellation(error), !Task.isCancelled else {
                 return
+            }
+            if isCurrentSecurityStatusRefresh(securityLoadSequence) {
+                ambientSecurity = .unavailable
             }
             errorMessage = error.localizedDescription
         }
@@ -7676,8 +7690,11 @@ struct DashboardView: View {
         return processInfo.environment["UI_PREVIEW_WEATHER_SOURCE"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private func applySecurityStatusResponse(_ response: Any) {
+    private func applySecurityStatusResponse(_ response: Any, requestedAt: Date, requestKey: String) {
         let securityObject = JSON.object(response)
+        if requestKey == dashboardSecurityRefreshTaskKey && !Task.isCancelled {
+            ambientSecurity = AmbientSecurity(response: securityObject, requestedAt: requestedAt)
+        }
         let statusObject = JSON.object(securityObject["status"])
         let alarmState = JSON.string(statusObject, "alarmState", fallback: "Unknown")
         let zoneObjects = JSON.array(statusObject["zones"])
@@ -7751,15 +7768,16 @@ struct DashboardView: View {
     }
 
     private func refreshSecurityStatus(force: Bool = false) async {
-        guard force || !isSecurityStatusRefreshInFlight else {
+        guard force || activeSecurityRefresh == nil else {
             return
         }
 
         let refreshSequence = nextSecurityStatusRefreshSequence()
-        isSecurityStatusRefreshInFlight = true
+        activeSecurityRefresh = refreshSequence
         defer {
-            if isCurrentSecurityStatusRefresh(refreshSequence) {
-                isSecurityStatusRefreshInFlight = false
+            // A full dashboard reload may supersede the response without owning this request.
+            if activeSecurityRefresh == refreshSequence {
+                activeSecurityRefresh = nil
             }
         }
 
@@ -7768,13 +7786,15 @@ struct DashboardView: View {
             return
         }
 
+        let securityRequestKey = dashboardSecurityRefreshTaskKey
+        let requestedAt = Date.now
         do {
             let response = try await session.apiClient.get("/api/security-alarm/status", query: freshSecurityStatusQueryItems())
             guard isCurrentSecurityStatusRefresh(refreshSequence) else {
                 return
             }
 
-            applySecurityStatusResponse(response)
+            applySecurityStatusResponse(response, requestedAt: requestedAt, requestKey: securityRequestKey)
             errorMessage = nil
             await refreshSecurityDoorLocksFromDevices()
         } catch {
@@ -7782,6 +7802,7 @@ struct DashboardView: View {
                 return
             }
             if isCurrentSecurityStatusRefresh(refreshSequence) {
+                ambientSecurity = .unavailable
                 errorMessage = error.localizedDescription
             }
         }
@@ -9198,6 +9219,7 @@ private extension DashboardView {
         guard UIDevice.current.userInterfaceIdiom == .pad, ambientScene != .off else { return .init() }
         let weather = visibleWeatherWidgets.compactMap { weatherByWidgetID[$0.id] }.first ?? ambientWeather
         var readings = AmbientReadings()
+        readings.security = ambientSecurity
         readings.inside = weather?.indoorAir?.temperatureF
         readings.outside = weather?.displayTemperatureF
         readings.condition = weather?.condition ?? ""
