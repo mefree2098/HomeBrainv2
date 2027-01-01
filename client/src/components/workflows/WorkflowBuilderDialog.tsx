@@ -149,6 +149,7 @@ const REACHY_ACTION_OPTIONS = [
   { value: "stop_face_tracking", label: "Stop face tracking" },
   { value: "set_volume", label: "Set speaker volume" },
   { value: "set_microphone_volume", label: "Set microphone volume" },
+  { value: "home_report", label: "Speak household report" },
   { value: "speak", label: "Speak" },
   { value: "release_app", label: "Release HomeBrain app" }
 ] as const;
@@ -156,6 +157,8 @@ const REACHY_ACTION_OPTIONS = [
 function getReachyActionOptions(device: ReachyMiniDevice | null | undefined) {
   if (!device) return [];
   return REACHY_ACTION_OPTIONS.filter((option) => {
+    if (option.value === "home_report") return Boolean(device.settings?.personality?.enabled
+      && device.settings.personality.homeReports && reachyMiniSupportsAction(device, "speak"));
     if (!reachyMiniSupportsAction(device, option.value)) return false;
     if (option.value === "start_face_tracking") {
       return device.settings?.cameraEnabled === true;
@@ -193,6 +196,7 @@ function getDefaultReachyParameters(action = "wake") {
   if (action === "play_emotion") return { action, emotion: "happy" };
   if (action === "play_move") return { action, move: "greet" };
   if (action === "set_volume" || action === "set_microphone_volume") return { action, volume: 50 };
+  if (action === "home_report") return { action, report: "morning" };
   if (action === "speak") return { action, text: "" };
   return { action };
 }
@@ -1645,6 +1649,7 @@ function describeAction(
     case "reachy_action": {
       const targetLabel = getReachyLabel(reachyDevices, typeof action.target === "string" ? action.target : null);
       const command = String(action.parameters?.action || "wake");
+      if (command === "home_report") return `${targetLabel} → ${action.parameters?.report} report`;
       if (command === "look") {
         return `${targetLabel} -> look ${String(action.parameters?.direction || "center")}.`;
       }
@@ -3084,8 +3089,26 @@ export function WorkflowBuilderDialog({
                                   </div>
                                 )}
 
+                                {reachyActionValue === "home_report" && (
+                                  <div className="grid gap-2">
+                                    <Label>Household report</Label>
+                                    <Select value={String(action.parameters?.report || "morning")}
+                                      onValueChange={report => updateAction(index, { parameters: { report } })}>
+                                      <SelectTrigger><SelectValue /></SelectTrigger>
+                                      <SelectContent>{["morning", "evening", "energy", "diagnostics"].map(report =>
+                                        <SelectItem key={report} value={report}>{report}</SelectItem>)}</SelectContent>
+                                    </Select>
+                                  </div>
+                                )}
                                 {reachyActionValue === "set_body_yaw" && (
                                   <div className="grid gap-2 sm:max-w-sm">
+                                    <div className="flex flex-wrap gap-2">
+                                      {selectedReachy?.settings?.personality?.locations?.map(place =>
+                                        <Button key={place.name} size="sm" type="button" variant="outline"
+                                          onClick={() => updateAction(index, { parameters: { angleDeg: place.angle } })}>
+                                          {place.name} · {place.angle}°
+                                        </Button>)}
+                                    </div>
                                     <Label htmlFor={`reachy-body-yaw-${index}`}>Body angle (-45° to 45°)</Label>
                                     <Input
                                       id={`reachy-body-yaw-${index}`}

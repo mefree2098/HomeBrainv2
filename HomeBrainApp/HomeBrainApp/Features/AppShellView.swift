@@ -133,6 +133,7 @@ struct AppShellView: View {
         case dataPlatform
         case views
         case devices
+        case reachy
         case photoFrames
         case rooms
         case scenes
@@ -159,6 +160,7 @@ struct AppShellView: View {
             case .dataPlatform: return "Data Platform"
             case .views: return "Views"
             case .devices: return "Devices"
+            case .reachy: return "Reachy Mini"
             case .photoFrames: return "Photo Frames"
             case .rooms: return "Rooms"
             case .scenes: return "Scenes"
@@ -185,6 +187,7 @@ struct AppShellView: View {
             case .dataPlatform: return "Telemetry Atlas"
             case .views: return "Device Dashboards"
             case .devices: return "Device Matrix"
+            case .reachy: return "Reachy Mini"
             case .photoFrames: return "Photo Frames"
             case .rooms: return "Room Registry"
             case .scenes: return "Scene Sequencer"
@@ -211,6 +214,7 @@ struct AppShellView: View {
             case .dataPlatform: return "Historical Intelligence"
             case .views: return "Room Presets"
             case .devices: return "Hardware Orchestration"
+            case .reachy: return "Reachy Mini"
             case .photoFrames: return "Home at a Glance"
             case .rooms: return "Home Topology"
             case .scenes: return "Atmosphere Control"
@@ -237,6 +241,7 @@ struct AppShellView: View {
             case .dataPlatform: return "chart.xyaxis.line"
             case .views: return "rectangle.3.group"
             case .devices: return "lightbulb"
+            case .reachy: return "face.smiling"
             case .photoFrames: return "photo.on.rectangle"
             case .rooms: return "map"
             case .scenes: return "sparkles"
@@ -255,7 +260,7 @@ struct AppShellView: View {
 
         var adminOnly: Bool {
             switch self {
-            case .rooms, .operations, .platformDeploy, .ssl, .photoFrames:
+            case .rooms, .operations, .platformDeploy, .ssl, .photoFrames, .reachy:
                 return true
             default:
                 return false
@@ -1745,6 +1750,15 @@ struct AppShellView: View {
                 return AnyView(UIPreviewModuleView(section: section))
             }
             return AnyView(VoiceDevicesView())
+        case .reachy:
+            if previewMode { return AnyView(UIPreviewModuleView(section: section)) }
+            return AnyView(ReachyRemote(load: {
+                let data = try await session.apiClient.get("/api/reachy-mini")
+                return try JSONDecoder().decode(ReachyFleet.self, from: JSONSerialization.data(withJSONObject: data))
+            }, send: { path, request in
+                let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request))
+                _ = try await session.apiClient.post(path, body: body)
+            }))
         case .photoFrames:
             if previewMode {
                 return AnyView(UIPreviewModuleView(section: section))

@@ -218,6 +218,20 @@ final class HomeBrainWatchStore: ObservableObject {
         commandInFlight = nil
     }
 
+    func reachyFleet() async throws -> ReachyFleet {
+        guard !isPreviewMode else { return ReachyFleet(robots: []) }
+        return try await withValidAccessToken { client, token in
+            try await client.reachyFleet(token: token)
+        }
+    }
+
+    func reachyCommand(path: String, request: ReachyRequest) async throws {
+        guard !isPreviewMode else { return }
+        try await withValidAccessToken { client, token in
+            try await client.reachyCommand(path: path, request: request, token: token)
+        }
+    }
+
     func registerPushDevice(_ registration: PushDeviceRegistrationRequest) async throws {
         try await withValidAccessToken { client, token in
             try await client.registerPushDevice(registration, accessToken: token)

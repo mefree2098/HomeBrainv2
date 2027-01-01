@@ -709,3 +709,40 @@ test('personality bounds, disabled state and mood decay', () => {
   assert.match(begin(config, 'b', 'hello', 31000).prompt, /neutral/);
   assert.match(begin(config, 'a', 'hello', 62000).prompt, /neutral/);
 });
+
+test('a named landmark maps to a bounded pose and rejects ambiguous or invalid maps', () => {
+  const body = require('../services/reachyEmbodiment');
+  const locations = [{ name: 'Kitchen', angle: -28 }];
+  assert.deepEqual(body.requestedMotion('Look at the kitchen!', 'hey anna', locations),
+    { command: 'set_body_yaw', preset: { angleDeg: -28 } });
+  assert.equal(body.requestedMotion('Look at the kitchen and turn it off', 'hey anna', locations), undefined);
+  for (const bad of [[{ name: 'kitchen', angle: 46 }], [...locations, { name: 'the kitchen', angle: 5 }]]) {
+    assert.throws(() => reachyMiniService.normalizeSafeSettings({ personality: { locations: bad } }));
+  }
+});
+
+test('reports drop stale readings and workflow reports require opt-in', async t => {
+  const home = require('../services/reachyHomeData');
+  const sense = { currentPowerW: 720, lastSnapshotAt: new Date().toISOString() };
+  t.mock.method(Device, 'find', filter => ({
+    select() { return this; }, limit() { return this; },
+    async lean() { return filter.type ? [{ type: 'light', status: true, isOnline: true }] : [{ properties: { sense } }]; }
+  }));
+  t.mock.method(weatherService, 'fetchHomeVoiceWeather', async () => ({ current: { temperatureF: 52 } }));
+  t.mock.method(home, 'getIndoorClimate', async () => ({ readings: [{ current: false, temperatureF: 81 }] }));
+  assert.equal(home.reportKind('Give me my morning briefing.'), 'morning');
+  assert.equal(home.reportKind('how much power are we using right now?'), 'energy');
+  assert.equal(home.reportKind('turn off the power'), null);
+  assert.match(await home.report('morning'), /52.*720/);
+  sense.dataStale = true;
+  assert.doesNotMatch(await home.report('evening'), /81|720/);
+  assert.match(await home.report('diagnostics'), /0 are marked offline/);
+  const device = { _id: 'fixture', settings: { reachy: { safeSettings: {} } } };
+  t.mock.method(reachyMiniService, 'resolveRobot', async () => device);
+  const speak = t.mock.method(reachyMiniService, 'speak', async () => ({}));
+  const action = { target: 'fixture', parameters: { action: 'home_report', report: 'morning' } };
+  await assert.rejects(reachyMiniService.executeWorkflowAction(action), /disabled/);
+  device.settings.reachy.safeSettings.personality = { enabled: true, homeReports: true };
+  await reachyMiniService.executeWorkflowAction(action);
+  assert.match(speak.mock.calls[0].arguments[1], /Good morning/);
+});
