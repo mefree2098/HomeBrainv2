@@ -8,6 +8,8 @@ const features = [
   ["expressive", "Expressive speech", "Match head and antenna movement to the reply."],
   ["continuity", "Emotional continuity", "Carry a fading mood between replies for each voice and recognized speaker."],
   ["eggs", "Easter eggs", "Try “Act natural” or “Who’s the best robot?”"],
+  ["reminders", "Conversation reminders", "One encrypted reminder per recognized voice. Say “Remind me to order batteries” or “Cancel my reminder.”"],
+  ["workflowDrafts", "Voice workflow drafts", "Linked administrators can say “Draft a workflow that…” and review the request in Household profiles."],
   ["homeReports", "Household reports", "Ask for a morning briefing, evening briefing, energy report or device diagnostics. Schedule them in Workflow Studio."],
   ["mirror", "Mirror yes and no", "With camera, presence and idle motion on, nod or shake your head. No wake phrase needed. Gestures never confirm actions."],
   ["greetings", "Greet familiar faces", "On arrival, send a face embedding to HomeBrain. Choose a default in Household profiles. A spoken wake phrase always wins."]

@@ -19,6 +19,7 @@ const person = new mongoose.Schema({
   samples: { type: String, required: true, select: false },
   memoryEnabled: { type: Boolean, default: true },
   memoryEpoch: { type: Number, default: 0 },
+  reminder: { type: String, select: false },
   notes: { type: [note], default: [], select: false }
 }, { timestamps: true, versionKey: false });
 

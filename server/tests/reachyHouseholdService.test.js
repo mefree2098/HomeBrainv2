@@ -375,3 +375,38 @@ test('arrival uses only an enrolled face and assigned voice, without changing pe
   device.supportedWakeWords = ['Hey Anna'];
   assert.equal(await greet(1), null);
 });
+
+test('conversation reminders are encrypted, scoped, delayed and delivered once', async () => {
+  const { service, enroll, advance } = fixtures();
+  const person = await enroll('Matt', 'member', 0);
+  const voice = { ...person, matchedBy: 'voice' };
+  const connected = () => true;
+  const ask = text => service.personalRequest(voice, text, { enabled: true, reminders: true }, connected);
+  assert.equal(await ask('Remind me to order batteries' + '!'.repeat(700)), null);
+  assert.match(await ask('Remind me to order batteries.!?'), /saved/);
+  assert.doesNotMatch(person.reminder, /batteries/);
+  assert.equal(await service.takeReminder(voice, connected), '');
+  advance(35000);
+  assert.equal(await service.takeReminder({ ...voice, matchedBy: 'face' }, connected), '');
+  assert.match(await service.takeReminder(voice, connected), /order batteries/);
+  assert.equal(await service.takeReminder(voice, connected), '');
+  assert.match(await ask('Remind me to order batteries tomorrow'), /cannot schedule/);
+  await ask('Remind me to clean the desk');
+  await ask('Cancel my reminder');
+  assert.equal(person.reminder, null);
+});
+
+test('workflow drafts expire and are visible only to the linked administrator', async () => {
+  const { service, device, enroll, advance } = fixtures();
+  const person = await enroll('Matt', 'admin', 0);
+  const traits = { enabled: true, workflowDrafts: true };
+  device.settings.reachy.safeSettings.personality = traits;
+  const ask = matchedBy => service.personalRequest({ ...person, matchedBy },
+    'Draft a workflow that turns the office lights on every morning.', traits, () => true);
+  assert.match(await ask('face'), /both/);
+  assert.match(await ask('both'), /Nothing has run/);
+  assert.equal((await service.status(device, OTHER_ADMIN)).workflowDraft, undefined);
+  assert.match((await service.status(device, OWNER)).workflowDraft.text, /office lights/);
+  advance(610000);
+  assert.equal((await service.status(device, OWNER)).workflowDraft, undefined);
+});

@@ -100,6 +100,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/useToast"
 import { cn } from "@/lib/utils"
 import { defaultPersonality } from "@/api/reachyMini"
+import { ReachyBehaviorStudio } from "@/components/ReachyBehaviorStudio"
 import { ReachyPersonalityCard } from "@/components/ReachyPersonalityCard"
 import { ReachyHouseholdCard } from "@/components/ReachyHouseholdCard"
 import { ReachyConversationSettingsCard } from "@/components/ReachyConversationSettingsCard"
@@ -1976,6 +1977,8 @@ export default function ReachyMini() {
               ? angleDeg => void runCommand("set_body_yaw", { angleDeg }) : undefined}
             save={handleSaveSettings}
           />
+
+          <ReachyBehaviorStudio key={`studio-${actualSelectedId}`} deviceId={actualSelectedId} />
 
           <ReachyConversationSettingsCard
             key={actualSelectedId}

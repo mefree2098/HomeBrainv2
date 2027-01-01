@@ -544,7 +544,12 @@ async function invoke(device, input, options = {}) {
     const runControl = (input, expectedTarget) => runVoiceControl(
       device, input, () => connected() && !options.signal?.aborted, selectionKey, expectedTarget
     );
-    if (behavior?.answer) {
+    const current = () => connected() && !options.signal?.aborted;
+    const request = wakeWord && await reachyHousehold.personalRequest(person, input.question, traits, current);
+    if (request) {
+      answerMode = 'personal_request';
+      output = { modelConfigured: true, answer: request };
+    } else if (behavior?.answer) {
       answerMode = 'personality';
       output = { modelConfigured: true, answer: behavior.answer };
     } else if (report) {
@@ -602,6 +607,11 @@ async function invoke(device, input, options = {}) {
           ]);
         }
       }
+    }
+    if (person && output.modelConfigured && traits?.enabled && traits.reminders
+      && answerMode === 'text' && current()) {
+      const reminder = await reachyHousehold.takeReminder(person, current);
+      if (reminder) output.answer = reminder + output.answer;
     }
     if (person && (!connected() || !await reachyHousehold.memoryIsCurrent(person))) {
       return { modelConfigured: true, answer: 'That personal conversation changed. Please ask me again.' };

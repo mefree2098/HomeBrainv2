@@ -1,3 +1,4 @@
+import { useLocation } from "react-router";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   Activity,
@@ -572,7 +573,9 @@ export function Workflows() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selectedWorkflow, setSelectedWorkflow] = useState<Workflow | null>(null);
   const [savingWorkflow, setSavingWorkflow] = useState(false);
-  const [nlPrompt, setNlPrompt] = useState("");
+  const draft = useLocation().state?.reachyDraft;
+  const [nlPrompt, setNlPrompt] = useState<string>(() =>
+    typeof draft?.text === "string" && draft.expiresAt > Date.now() ? draft.text : "");
   const [creatingFromText, setCreatingFromText] = useState(false);
   const [reviseDialogOpen, setReviseDialogOpen] = useState(false);
   const [workflowToRevise, setWorkflowToRevise] = useState<Workflow | null>(null);
@@ -1610,10 +1613,14 @@ export function Workflows() {
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <Textarea
+                    autoFocus={Boolean(draft && nlPrompt)}
                     value={nlPrompt}
                     onChange={(event) => setNlPrompt(event.target.value)}
                     placeholder="Every weekday at 6:30 AM, turn on kitchen lights and set thermostat to 71."
                   />
+                  {draft && nlPrompt && <p className="text-sm text-muted-foreground">
+                    Review the spoken request carefully. Generating can activate workflows or execute direct commands.
+                  </p>}
                   <Button onClick={() => void handleCreateFromText()} disabled={creatingFromText || !nlPrompt.trim()}>
                     <Wand2 className="mr-2 h-4 w-4" />
                     {creatingFromText ? "Creating..." : "Generate Workflow"}
