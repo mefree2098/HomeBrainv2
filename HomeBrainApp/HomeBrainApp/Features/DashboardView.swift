@@ -7369,6 +7369,13 @@ struct DashboardView: View {
             infoMessage = nil
             let previewDevices = Self.previewDashboardFocus()?.hasPrefix("lighting") == true ? UIPreviewData.theaterDevices : UIPreviewData.devices
             inventory = DeviceInventory(previewDevices)
+            if ProcessInfo.processInfo.arguments.contains("-ui-preview-many-lights") {
+                inventory.upsert((1...21).map { index in
+                    DeviceItem(id: "preview-extra-light-\(index)", name: "Ceiling light \(index)",
+                               type: "light", room: "Downstairs", status: true, isOnline: true,
+                               brightness: 80, color: "#ffffff", properties: [:], lastSeen: "Just now")
+                })
+            }
             scenes = UIPreviewData.scenes.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             voiceDevices = UIPreviewData.voiceDevices
             securityStatus = Self.previewSecurityAlarmState() ?? "Disarmed"

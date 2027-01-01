@@ -98,12 +98,16 @@ final class DashboardVisualTests: XCTestCase {
         defer { device.orientation = original }
         device.orientation = .landscapeLeft
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-preview", "-ui-preview-section", "dashboard", "-ui-preview-dashboard-focus", "tablet-dashboard", "-homebrain.ios.main-menu-collapsed.regular", "YES", "-homebrain.ios.theme-mode", "dark"]
+        app.launchArguments = ["-ui-preview", "-ui-preview-section", "dashboard", "-ui-preview-dashboard-focus", "tablet-dashboard", "-ui-preview-many-lights", "-homebrain.ios.main-menu-collapsed.regular", "YES", "-homebrain.ios.theme-mode", "dark"]
         app.launch()
         let door = app.buttons["dashboard-sensor-preview-front-door-sensor"]
         let garage = app.buttons["dashboard-sensor-preview-garage-contact"]
         XCTAssertTrue(door.waitForExistence(timeout: 30))
         XCTAssertTrue(garage.waitForExistence(timeout: 10))
+        let count = app.buttons["dashboard-lights-on"].firstMatch
+        XCTAssertEqual(count.label, "23 lights on")
+        let bell = app.buttons["Notifications"].firstMatch
+        XCTAssertLessThanOrEqual(bell.frame.maxX + 2 * 42 + 18, app.frame.maxX)
         attachScreenshot("Security", from: app)
         let secondRow = app.buttons["dashboard-sensor-preview-extra-0"]
         XCTAssertTrue(secondRow.isHittable)
