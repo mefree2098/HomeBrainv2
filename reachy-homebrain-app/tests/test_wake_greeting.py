@@ -295,3 +295,8 @@ async def test_call_requires_local_consent_before_media(client, monkeypatch, acc
         ["accept", "jpeg"] if accept else []
     )
     assert (("get_frame_jpeg", None) in client.robot.media.calls) == accept
+
+
+def test_startup_clears_old_motion_without_waking(client):
+    assert client.robot.calls == [("stop_head_tracking", None), ("disable_wobbling", None)]
+    modules[stock].app_lifecycle.wake_up_if_sleeping.assert_not_called()
