@@ -1471,6 +1471,12 @@ struct DashboardView: View {
         .task {
             await loadDashboard()
         }
+        .onChange(of: devices.count(where: \.isLightOn), initial: true) { _, count in
+            dashboardChrome.lightsOn = count
+        }
+        .sheet(isPresented: $dashboardChrome.showingLights) {
+            lightsOnSheet
+        }
         .onChange(of: ambientReadings, initial: true) { _, value in ambientFeed?.readings = value }
         .task(id: "\(ambientScene.rawValue)-\(scenePhase)-\(visibleWeatherWidgets.isEmpty)") {
             guard UIDevice.current.userInterfaceIdiom == .pad, ambientScene != .off,
@@ -8018,7 +8024,23 @@ struct DashboardView: View {
         )
     }
 
-    private func handleDeviceControl(deviceId: String, action: String, value: Any? = nil) async {
+    private var lightsOnSheet: some View {
+        let server = session.serverURLString
+        let identity = session.credentialTaskIdentity
+        return DashboardLightsSheet(
+            lights: devices.filter(\.isLightOn),
+            offlineCount: devices.count { $0.type == "light" && !$0.isOnline },
+            pending: pendingControlDeviceIds
+        ) { id in
+            guard dashboardChrome.showingLights, server == session.serverURLString,
+                  identity == session.credentialTaskIdentity, !pendingControlDeviceIds.contains(id),
+                  let light = inventory[id], light.isLightOn else { return false }
+            return await handleDeviceControl(deviceId: id, action: "turn_off")
+        }
+    }
+
+    @discardableResult
+    private func handleDeviceControl(deviceId: String, action: String, value: Any? = nil) async -> Bool {
         pendingControlDeviceIds.insert(deviceId)
         defer {
             pendingControlDeviceIds.remove(deviceId)
@@ -8035,7 +8057,7 @@ struct DashboardView: View {
             if action == "set_temperature" {
                 thermostatTemperatureDrafts.removeValue(forKey: deviceId)
             }
-            return
+            return true
         }
 
         do {
@@ -8068,8 +8090,10 @@ struct DashboardView: View {
             if action == "set_temperature" {
                 thermostatTemperatureDrafts.removeValue(forKey: deviceId)
             }
+            return action != "turn_off" || inventory[deviceId]?.status == false
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -9269,7 +9293,7 @@ private extension DashboardView {
         }
         #endif
         for device in devices where device.isOnline {
-            if device.type == "light" {
+            if device.isOnlineLight {
                 readings.lights = (readings.lights ?? 0) + (device.status ? 1 : 0)
                 if device.status { readings.lit.insert(device.room) }
             }
