@@ -311,3 +311,22 @@ and pose to the paired hub over HTTPS. No frame is uploaded by this feature. A s
 match with a current assignment can receive a short greeting. A continuous presence does not
 retrigger it. The per-person cooldown resets when the hub restarts. The greeting does not start
 a listening session or authorize any actions. An explicit wake always selects the spoken persona.
+
+## Mirroring, landmarks and reports (0.1.29)
+
+- Enable Mirror yes and no with expressive idle motion, camera and presence detection.
+  While visible alone, make a clear nod and return to center, or shake from one side to
+  the other. This uses local landmarks without enrollment, face embeddings or video upload.
+  Quiet hours, sleep, speaking, thinking, multiple faces and camera privacy suppress mirroring.
+  The robot ignores gestures during its response and for three seconds afterward.
+  A gesture can never approve a request.
+- Add a landmark, set its base angle between −45° and 45°, test it, and save settings.
+  Say “Look at the kitchen” or copy the angle into a Rotate body action in Workflow Studio.
+  Workflow angles are fixed at edit time. Recalibrate after moving the robot.
+- Enable Household reports to ask for a morning or evening briefing, an energy report,
+  or device diagnostics. Workflow Studio can schedule the same reports and combine
+  gestures, positions, delays and speech with existing triggers and cooldowns. Schedule
+  workflows explicitly during desired hours. Personality quiet hours cover autonomous
+  behavior, not manually created workflows.
+- In the updated iOS and watchOS apps, Reachy Mini lists paired robots. Administrators
+  can send spoken text, look and movement requests, or stop robot motion.

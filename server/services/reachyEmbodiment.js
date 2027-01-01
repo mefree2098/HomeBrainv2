@@ -112,7 +112,7 @@ function buildBodyPrompt(robot, { wakeWord, preview = false, movement = false, e
   ].filter(Boolean).join('\n\n');
 }
 
-function requestedMotion(question, wakeWord) {
+function requestedMotion(question, wakeWord, locations = []) {
   let phrase = typeof question === 'string' ? question.trim().toLowerCase().replace(/\s+/g, ' ') : '';
   if (wakeWord && phrase.startsWith(wakeWord) && /^[ ,.!?:-]/.test(phrase.slice(wakeWord.length))) {
     phrase = phrase.slice(wakeWord.length).replace(/^[ ,.!?:-]+/, '');
@@ -120,7 +120,12 @@ function requestedMotion(question, wakeWord) {
   phrase = phrase.replace(/^(?:please[ ,]+)?(?:(?:could|can|would|will) you )?(?:please )?/, '')
     .replace(/, and /g, ' and ')
     .replace(/(?:[, ]+(?:once|for me|please))*[.!?]*$/, '');
-  return commands.find(({ request }) => request.test(phrase));
+  const standard = commands.find(({ request }) => request.test(phrase));
+  if (standard) return standard;
+  const location = /^(?:look (?:at|towards?)|turn towards?|face|where is) (?:the )?(.+)$/.exec(phrase)?.[1];
+  const target = location && locations.find(item => item.name.toLowerCase().replace(/^the /, '') === location);
+  if (target) return { command: 'set_body_yaw', preset: { angleDeg: target.angle } };
+  return undefined;
 }
 
 function motionUnavailable(robot, command) {

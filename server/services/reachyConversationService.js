@@ -62,6 +62,7 @@ const cameraObservation = /^(?:what|who) (?:(?:(?:can|could|do) you|you(?: (?:ca
 const cameraVisibility = /^(?:can|could|do) you (?:(?:actually|currently|really|still) )?see(?: (?:me|this|that|anything|my (?:face|hands?|shirt)))?\b/;
 const currentView = /^(?:[.!?,]|$| (?:(?:standing|sitting) )?(?:right now|now|here|at the moment|around (?:you|(?:this|the) room)|(?:right |directly )?in front of you|in (?:this|the) room|through (?:your|the) camera|when you look (?:around|at me))\b)/;
 const cameraRequests = [
+  /^(?:read (?:this|the) (?:label|sign|error code)|identify (?:this|the) (?:object|connector|plant)|what (?:is|kind of .+ is) this (?:in my hand|i am holding|i'm holding)|what gesture am i making)[.?!]*$/,
   /^(?:what|who)(?:'s| is) (?:(?:right |directly )?in front of you|around you|in (?:your view|the room with you))\b/,
   /^how many .{1,70} (?:can|do) you see\b/,
   /^(?:use your camera|look (?:at me|through (?:your|the) camera))\b/,
@@ -514,8 +515,10 @@ async function invoke(device, input, options = {}) {
     const history = wakeWord && previous?.wakeWord === wakeWord && previous.modelScope === modelScope
       && previous.contextUntil > Date.now() ? previous.history : [];
     const camera = asksAboutCamera(input.question, wakeWord);
+    const traits = device.settings?.reachy?.safeSettings?.personality;
+    const report = wakeWord && traits?.enabled && traits.homeReports && homeData.reportKind(input.question);
     const motion = !camera && wakeWord && options.authorizeMotion
-      ? embodiment.requestedMotion(input.question, wakeWord) : null;
+      ? embodiment.requestedMotion(input.question, wakeWord, traits?.enabled ? traits.locations : []) : null;
     const robot = reachyMiniService.sanitizeRobot(device);
     const notes = person && !camera && !motion ? await reachyHousehold.recall(person) : [];
     const personalContext = person
@@ -544,6 +547,9 @@ async function invoke(device, input, options = {}) {
     if (behavior?.answer) {
       answerMode = 'personality';
       output = { modelConfigured: true, answer: behavior.answer };
+    } else if (report) {
+      answerMode = 'report';
+      output = { modelConfigured: true, answer: await homeData.report(report) };
     } else if (camera) {
       answerMode = 'camera';
       output = await describeCameraView(device, input.question, settings, bodyPrompt, options.signal);

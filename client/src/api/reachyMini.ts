@@ -46,7 +46,7 @@ export interface ReachyMiniRuntimeState {
 }
 
 export const defaultPersonality = {
-  enabled: false, mirror: false, timezone: "", idle: true, expressive: true, continuity: true, eggs: true, greetings: false,
+  enabled: false, homeReports: false, locations: [] as { name: string; angle: number }[], mirror: false, timezone: "", idle: true, expressive: true, continuity: true, eggs: true, greetings: false,
   curiosity: 65, playfulness: 60, talkativeness: 35, humor: 60, sarcasm: 10,
   energy: 55, expressiveness: 65, proactivity: 40,
   idleSeconds: 120, moodMinutes: 10, quietStart: 22, quietEnd: 7, cooldownMinutes: 60

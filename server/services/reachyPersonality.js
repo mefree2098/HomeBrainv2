@@ -1,5 +1,5 @@
 const defaults = {
-  enabled: false, mirror: false, timezone: '', greetings: false, cooldownMinutes: 60, idle: true, expressive: true, continuity: true, eggs: true,
+  enabled: false, locations: [], homeReports: false, mirror: false, timezone: '', greetings: false, cooldownMinutes: 60, idle: true, expressive: true, continuity: true, eggs: true,
   curiosity: 65, playfulness: 60, talkativeness: 35, humor: 60, sarcasm: 10,
   energy: 55, expressiveness: 65, proactivity: 40,
   idleSeconds: 120, moodMinutes: 10, quietStart: 22, quietEnd: 7
@@ -9,6 +9,21 @@ const ranges = { cooldownMinutes: [10, 720], idleSeconds: [30, 1800], moodMinute
 function normalize(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected personality settings');
   for (const [key, value] of Object.entries(input)) {
+    if (key === 'locations') {
+      const names = new Set();
+      if (!Array.isArray(value) || value.length > 16) throw new Error('Save up to 16 locations.');
+      for (const item of value) {
+        if (typeof item?.name !== 'string' || !/^[\p{L}\d][\p{L}\d '’-]{0,39}$/u.test(item.name)
+          || item.name !== item.name.trim() || Object.keys(item).length !== 2
+          || !Number.isInteger(item.angle) || Math.abs(item.angle) > 45) {
+          throw new Error('Use a short location name and an angle from -45 to 45.');
+        }
+        const name = item.name.toLowerCase().replace(/^the /, '');
+        if (names.has(name)) throw new Error('Use unique location names.');
+        names.add(name);
+      }
+      continue;
+    }
     if (key === 'timezone') {
       if (typeof value !== 'string' || value.length > 64 || (value && !/^[A-Za-z_+0-9/-]+$/.test(value))) {
         throw new Error('Expected a time zone such as America/Denver');

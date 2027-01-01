@@ -173,6 +173,13 @@ struct OverviewPage: View {
                 }
 
                 NavigationLink {
+                    ReachyRemote(load: store.reachyFleet, send: store.reachyCommand)
+                } label: {
+                    Label("Reachy Mini", systemImage: "face.smiling")
+                }
+                .buttonStyle(.bordered)
+
+                NavigationLink {
                     HomeBrainSiriSetupView()
                 } label: {
                     Label("Siri & Apple Home", systemImage: "house.fill")

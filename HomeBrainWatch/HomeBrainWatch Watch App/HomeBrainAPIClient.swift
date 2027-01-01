@@ -119,6 +119,15 @@ final class HomeBrainAPIClient {
         return response.tokens
     }
 
+    func reachyFleet(token: String) async throws -> ReachyFleet {
+        try await send(path: "/api/reachy-mini", method: "GET", token: token, responseType: ReachyFleet.self)
+    }
+
+    func reachyCommand(path: String, request: ReachyRequest, token: String) async throws {
+        struct Receipt: Decodable { let success: Bool }
+        _ = try await send(path: path, method: "POST", token: token, body: request, responseType: Receipt.self)
+    }
+
     func dashboard(accessToken: String) async throws -> WatchDashboard {
         let response: WatchDashboardResponse = try await send(
             path: "/api/watch/dashboard",

@@ -240,7 +240,7 @@ function settingsForDevice(device: ReachyMiniDevice | null): typeof DEFAULT_SETT
     snapshotEnabled: Boolean(settings.snapshotEnabled ?? DEFAULT_SETTINGS.snapshotEnabled),
     speechDirectionEnabled: Boolean(settings.speechDirectionEnabled ?? DEFAULT_SETTINGS.speechDirectionEnabled),
     faceTrackingDefault: Boolean(settings.faceTrackingDefault ?? DEFAULT_SETTINGS.faceTrackingDefault),
-    personality: settings.personality ?? defaultPersonality,
+    personality: { ...defaultPersonality, ...settings.personality },
     idleMotionEnabled: Boolean(settings.idleMotionEnabled ?? DEFAULT_SETTINGS.idleMotionEnabled),
     // Direct security actions still use the existing deny-by-default voice policy.
     allowHighRiskVoiceActions: false,
@@ -1972,6 +1972,8 @@ export default function ReachyMini() {
             ready={Boolean(draftSettings.cameraEnabled && draftSettings.presenceDetectionEnabled
               && draftSettings.microphoneEnabled && draftSettings.wakeWordEnabled && selectedDevice.settings?.identityEnabled)}
             saving={settingsSaving || robotControlsBlocked}
+            testAngle={online && supportsAction("set_body_yaw") && !robotControlsBlocked && !actionKey
+              ? angleDeg => void runCommand("set_body_yaw", { angleDeg }) : undefined}
             save={handleSaveSettings}
           />
 

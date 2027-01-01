@@ -757,6 +757,13 @@ function normalizeWorkflowAction(action = {}) {
     ? parameters.commandParameters
     : Object.fromEntries(Object.entries(parameters).filter(([key]) => !WORKFLOW_META_PARAMETER_KEYS.has(key)));
 
+  if (command === 'home_report') {
+    rejectUnknownKeys(nestedParameters, new Set(['report']), 'home_report');
+    if (!['morning', 'evening', 'energy', 'diagnostics'].includes(nestedParameters.report)) {
+      throw createServiceError('Choose a household report.');
+    }
+    return { target, command, parameters: { report: nestedParameters.report } };
+  }
   if (command === 'speak') {
     rejectUnknownKeys(nestedParameters, new Set(['text', 'message', 'voiceId']), 'speak');
     const text = trimString(nestedParameters.text || nestedParameters.message, MAX_SPEECH_LENGTH);
@@ -4003,6 +4010,13 @@ class ReachyMiniService {
   async executeWorkflowAction(action, context = {}) {
     const normalized = normalizeWorkflowAction(action);
     const device = await this.resolveRobot(normalized.target);
+    if (normalized.command === 'home_report') {
+      const p = getReachySettings(device).safeSettings?.personality;
+      if (!p?.enabled || !p.homeReports) throw createServiceError('Household reports are disabled.');
+      const text = await require('./reachyHomeData').report(normalized.parameters.report);
+      const result = await this.speak(toId(device), text, { source: 'workflow' });
+      return { target: toId(device), command: normalized.command, message: 'Sent household report', ...result };
+    }
     if (normalized.command === 'speak') {
       const result = await this.speak(toId(device), normalized.parameters.text, {
         voiceId: normalized.parameters.voiceId,
