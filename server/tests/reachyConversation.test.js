@@ -677,3 +677,35 @@ test('natural commands control all matching Kitchen lights and follow-ups stay w
   assert.match((await ask('Turn them back on.')).answer, /Those lights have changed/);
   assert.equal(control.mock.callCount(), 4);
 });
+
+test('a greeting preference never overrides an explicit wake, including during personality turns', async t => {
+  const device = {
+    _id: 'arrival-test', supportedWakeWords: ['Hey Anna', 'Hey Henry'],
+    settings: { reachy: { safeSettings: { identityEnabled: true, personality: { enabled: true } },
+      conversation: { enabled: true, wakeWordPrompts: { 'hey henry': 'Henry tone.' } } } }
+  };
+  t.mock.method(household, 'recognize', async () => ({ _id: 'matt', personality: 'hey anna', name: 'Matt' }));
+  t.mock.method(household, 'memoryIsCurrent', async () => true);
+  const answer = t.mock.method(localModel, 'answerQuestion', async () => ({ modelConfigured: true, answer: 'Hello' }));
+  const ask = question => conversation.invoke(device, { operation: 'ask', question },
+    { wakeWord: 'Hey Henry', authorizeIdentity: () => true });
+  assert.equal((await ask("Who's the best robot?")).expression, 'happy');
+  await ask('Tell me more');
+  assert.equal(answer.mock.callCount(), 1);
+  assert.equal(answer.mock.calls[0].arguments[1].systemPrompt, 'Henry tone.');
+  assert.match(answer.mock.calls[0].arguments[2].bodyPrompt, /Current mood: happy/);
+});
+
+test('personality bounds, disabled state and mood decay', () => {
+  const { begin } = require('../services/reachyPersonality');
+  const config = { enabled: true, moodMinutes: 1 };
+  for (const bad of [{ enabled: 1 }, { extra: 0 }, { energy: 101 }, { idleSeconds: 0 }]) {
+    assert.throws(() => reachyMiniService.normalizeSafeSettings({ personality: bad }));
+  }
+  assert.equal(begin({}, 'a', 'act natural'), null);
+  assert.equal(begin({ ...config, eggs: false }, 'a', 'act natural').answer, undefined);
+  begin(config, 'a', 'great job', 1000).finish('Thank you');
+  assert.match(begin(config, 'a', 'hello', 31000).prompt, /happy at 50%/);
+  assert.match(begin(config, 'b', 'hello', 31000).prompt, /neutral/);
+  assert.match(begin(config, 'a', 'hello', 62000).prompt, /neutral/);
+});

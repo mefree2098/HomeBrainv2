@@ -65,7 +65,7 @@ function canRequestDoorAction(person, action) {
 
 function publicPerson(row) {
   return {
-    id: row._id, name: row.name, role: row.adminUserId ? 'admin' : 'member',
+    id: row._id, ...(row.personality ? { personality: row.personality } : {}), name: row.name, role: row.adminUserId ? 'admin' : 'member',
     approverId: row.adminUserId, doorActions: row.doorActions || [], memoryEnabled: row.memoryEnabled
   };
 }
@@ -138,6 +138,7 @@ class ReachyHouseholdService {
   constructor({ people = Person, users = User, devices = Device, robots = VoiceDevice,
     key = create => credentials.key(create), now = Date.now, publish = eventStream.publishSafe.bind(eventStream) } = {}) {
     Object.assign(this, { people, users, devices, robots, key, now, publish });
+    this.greetings = new Map();
     this.invites = new Map();
     this.steps = new Map();
     this.approvals = new Map();
@@ -196,7 +197,7 @@ class ReachyHouseholdService {
   async status(device, userId) {
     const deviceId = identifier(device);
     const [rows, approvers] = await Promise.all([
-      this.people.find({ deviceId }).select('name adminUserId doorActions permissionEpoch memoryEnabled').limit(LIMIT).lean(),
+      this.people.find({ deviceId }).select('name personality adminUserId doorActions permissionEpoch memoryEnabled').limit(LIMIT).lean(),
       this.users.find(ACTIVE_ADMINS).select('name email').lean()
     ]);
     const item = this.current(this.approvals, deviceId);
@@ -212,6 +213,38 @@ class ReachyHouseholdService {
         id: item.id, person: item.personName, action: item.action, door: item.doorName, expiresAt: item.expiresAt
       } : null
     };
+  }
+
+  async greeting(device, evidence, connected) {
+    const safe = device.settings?.reachy?.safeSettings;
+    const p = safe?.personality;
+    if (!p?.enabled || !p.greetings || !safe.cameraEnabled || !safe.presenceDetectionEnabled
+      || !speakingDevice(device) || !device.settings.reachy.conversation?.enabled || !connected()) return null;
+    const person = await this.recognize(device, {
+      version: evidence?.version, face: evidence?.face, pitch: evidence?.pitch
+    }, connected, 'verification');
+    if (!person?.personality || person.matchedBy !== 'face' || !connected()) return null;
+    const wakeWord = device.supportedWakeWords?.find(word => word.toLowerCase() === person.personality);
+    if (!wakeWord) return null;
+    const now = this.now();
+    for (const [key, expiry] of this.greetings) if (expiry <= now) this.greetings.delete(key);
+    if (this.greetings.has(person._id)) return null;
+    this.greetings.set(person._id, now + (p.cooldownMinutes || 60) * 60000);
+    const salutation = person.personality === 'hey henry' ? 'Good to see you' : 'Hi';
+    return { wakeWord, text: salutation + ', ' + person.name + '!' };
+  }
+
+  async setPersonality(device, id, phrase) {
+    if (typeof phrase !== 'string' || (phrase && (!phrase.startsWith('hey ')
+      || !device.supportedWakeWords?.some(word => word.trim().toLowerCase() === phrase)))) {
+      throw problem(400, 'Choose an enabled wake phrase.');
+    }
+    const deviceId = identifier(device);
+    const row = await this.people.findOneAndUpdate({ _id: id, deviceId },
+      { $set: { personality: phrase } }, { new: true }).lean();
+    if (!row) throw problem(404, 'This identity is no longer enrolled.');
+    this.audit('personality_changed', deviceId, { personId: id });
+    return publicPerson(row);
   }
 
   async setPermissions(deviceId, id, input) {

@@ -805,6 +805,16 @@ router.post('/:deviceId/household/invitations', onboardingRateLimit, admin, asyn
   }
 });
 
+router.patch('/:deviceId/household/people/:personId/personality', commandRateLimit, admin, async (req, res) => {
+  try {
+    const device = await reachyMiniService.getRobot(req.params.deviceId);
+    const person = await reachyHousehold.setPersonality(device, req.params.personId, req.body?.personality);
+    return res.json({ success: true, person });
+  } catch (error) {
+    return sendError(res, error, 'Could not save the default personality.');
+  }
+});
+
 router.patch('/:deviceId/household/people/:personId/permissions', commandRateLimit, admin, async (req, res) => {
   try {
     const device = await reachyMiniService.getRobot(req.params.deviceId);
@@ -832,6 +842,19 @@ router.post('/:deviceId/household/approval/:id', commandRateLimit, admin, async 
     return res.json({ success: true, ...result });
   } catch (error) {
     return sendError(res, error, 'Could not complete the door request.');
+  }
+});
+
+router.post('/:deviceId/household/greeting', conversationRateLimit, async (req, res) => {
+  try {
+    const device = await authorizeSteadyReachyDevice(req, res);
+    if (!device) return;
+    const connected = reachyMiniService.bindHouseholdConnection(req.params.deviceId);
+    const greeting = await reachyHousehold.greeting(device, req.body?.evidence, connected);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, greeting });
+  } catch (error) {
+    return sendError(res, error, 'Could not check the greeting.');
   }
 });
 
@@ -865,6 +888,7 @@ router.post('/:deviceId/conversation/ask', conversationRateLimit, async (req, re
       return {
         modelConfigured: result.modelConfigured,
         answer: result.answer,
+        ...(result.expression ? { expression: result.expression } : {}),
         ...(result.vision ? { vision: result.vision } : {})
       };
     }, 'Could not answer this Reachy question.');

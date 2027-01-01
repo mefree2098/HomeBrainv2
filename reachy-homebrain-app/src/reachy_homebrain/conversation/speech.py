@@ -245,6 +245,7 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
         await self._restart_session()
 
     def begin_turn(self, wake_word: str, *, follow_up: bool = False) -> None:
+        self.expression = "neutral"
         self.reply_wake_word = wake_word
         self.deps.homebrain_wake_word = wake_word
         self.reply_task = None
@@ -465,6 +466,8 @@ class WakeSpeechHandler(HomeBrainSpeechHandler):
                     )
                 if result.get("modelConfigured") and isinstance(result.get("answer"), str):
                     answer = result["answer"]
+                    if self.command_ready and self.reply_wake_word == wake_word:
+                        self.expression = result.get("expression", "neutral")
                 elif result.get("modelConfigured") is False:
                     answer = "Choose a local model in HomeBrain before asking me a general question."
             except (aiohttp.ClientError, TimeoutError, OSError, ValueError):

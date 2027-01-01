@@ -6,11 +6,13 @@ import math
 import time
 import wave
 from contextlib import ExitStack
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
 import numpy as np
@@ -32,7 +34,7 @@ from reachy_mini_conversation_app.tools.core_tools import ToolDependencies
 from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.client import HomeBrainClient
 
-from .biometrics import BiometricModels
+from .biometrics import BiometricModels, pack_vector
 from .household import (
     CAPTURE_SECONDS,
     CODE_CAPTURE_SECONDS,
@@ -44,7 +46,8 @@ from .household import (
     local_phrase,
     run_household_turn,
 )
-from .speech import SAMPLE_RATE, SPEECH_TIMEOUT_SECONDS, WakeSpeechHandler
+from .requests import invoke_tool
+from .speech import MAX_GREETING_SAMPLES, SAMPLE_RATE, SPEECH_TIMEOUT_SECONDS, WakeSpeechHandler, reply_frames
 from .wake import (
     COMMAND_PRE_ROLL_BYTES,
     MODEL_NAME,
@@ -119,6 +122,7 @@ class WakeConversationClient(HomeBrainClient):
             instance_path=instance_path,
         )
         self.handler.deps.homebrain_config = self.config
+        self.personality = {}
         self.identity_models: BiometricModels | None = None
         self.identity_capture: IdentityCapture | None = None
         self.private_capture: IdentityCapture | None = None
@@ -300,6 +304,7 @@ class WakeConversationClient(HomeBrainClient):
             asyncio.create_task(self._transcription_loop()),
             asyncio.create_task(self.stream.play_loop()),
             asyncio.create_task(self._animate_conversation()),
+            asyncio.create_task(self._ambient_loop()),
             asyncio.create_task(super()._audio_loop(stop_event)),
         ]
         try:
@@ -317,6 +322,115 @@ class WakeConversationClient(HomeBrainClient):
                 await asyncio.gather(self.transcription_restart, return_exceptions=True)
             await self.handler.shutdown()
             self.robot.media.stop_playing()
+
+    async def _apply_robot_config(self, settings) -> None:
+        self.personality = {}
+        await super()._apply_robot_config(settings)
+        if isinstance(settings, dict) and isinstance(settings.get("personality"), dict):
+            self.personality = settings["personality"]
+
+    def _available(self, p: dict) -> bool:
+        if p is not self.personality or not p.get("enabled") or not self._accept_wake():
+            return False
+        start, end = p["quietStart"], p["quietEnd"]
+        try:
+            hour = datetime.now(ZoneInfo(p["timezone"]) if p.get("timezone") else None).hour
+        except (ZoneInfoNotFoundError, ValueError):
+            return False
+        quiet = start <= hour < end if start <= end else hour >= start or hour < end
+        return (
+            not quiet and not self.controller.sleeping and not self._tts_lock.locked()
+            and self.handler.reply_wake_word is None and self.follow_up is None
+            and self.wake_candidate is None and self.confirmation is None
+            and not self.handler.playback_pending_frames
+            and time.monotonic() > max(self.rearm_at, self.handler.playback_until + ECHO_TAIL_SECONDS)
+        )
+
+    async def _ambient_loop(self) -> None:
+        last_idle = time.monotonic()
+        arrival = None
+        index = 0
+        while True:
+            await asyncio.sleep(1)
+            p = self.personality
+            state = self.presence.state if self.presence and self.presence.enabled else None
+            fresh = state and state.present and state.changed_at != arrival
+            if fresh:
+                arrival = state.changed_at
+            if not self._available(p):
+                last_idle = time.monotonic()
+                continue
+            if fresh and p.get("greetings") and time.monotonic() - arrival < 4:
+                last_idle = time.monotonic()
+                try:
+                    async with asyncio.timeout(10):
+                        await self._greet_arrival(p, state)
+                except Exception as error:
+                    LOGGER.warning("Arrival greeting skipped: %s", type(error).__name__)
+            elif p.get("idle") and time.monotonic() - last_idle >= p["idleSeconds"]:
+                last_idle = time.monotonic()
+                await self._idle_gesture(p, index)
+                index += 1
+
+    async def _greet_arrival(self, p: dict, state) -> None:
+        epoch = self.handler.playback_epoch
+
+        def current():
+            return (
+                self._available(p) and self._household_allowed() and self._privacy["cameraEnabled"]
+                and self._privacy["presenceDetectionEnabled"] and self.presence.enabled
+                and self.presence.state is state and self.handler.playback_epoch == epoch
+            )
+
+        if not self.config.http_base_url.startswith("https://") or not current():
+            return
+        frame = await asyncio.to_thread(self._identity_frame)
+        if frame is None or not current():
+            return
+        face, multiple = await asyncio.to_thread(self.identity_models.face, frame)
+        if multiple or face is None or not current():
+            return
+        evidence = {"version": 1, "face": pack_vector(face.vector), "pitch": face.pitch}
+        url = f"{self.config.http_base_url}/api/reachy-mini/{self.config.device_id}/household/greeting"
+        async with aiohttp.ClientSession() as session:
+            result = await invoke_tool(session, url, self.config.auth_headers(), {"evidence": evidence})
+        greeting = result.get("greeting")
+        if not greeting or not current():
+            return
+        frames = []
+        samples = 0
+        async for frame in reply_frames(greeting["text"], greeting["wakeWord"], self.config):
+            samples += frame.size
+            if samples > MAX_GREETING_SAMPLES or not current():
+                return
+            frames.append(frame)
+        if samples and current():
+            await self.handler.output_queue.put_reply(np.concatenate(frames))
+
+    async def _idle_gesture(self, p: dict, index: int) -> None:
+        gesture = await asyncio.to_thread(self.controller.begin_conversation_motion)
+        if gesture is None:
+            return
+        token, rest = gesture
+        scale = p["expressiveness"] / 100
+        try:
+            for step in range(41):
+                if not self._available(p):
+                    break
+                phase = math.pi * step / 40
+                lift = scale * math.sin(phase) ** 2
+                roll, pitch, right, left = (
+                    (4, 1, 3, 14), (0, -4, -12, 12), (-3, 2, 12, -4),
+                    (0, 1, 10 * math.sin(4 * phase), 10 * math.sin(4 * phase)),
+                )[index % 4]
+                antennas = np.clip(rest + np.deg2rad([right, left]) * lift, -math.pi / 2, math.pi / 2)
+                if not await asyncio.to_thread(
+                    self.controller.set_conversation_motion, token, antennas, (roll * lift, pitch * lift)
+                ):
+                    break
+                await asyncio.sleep(MOTION_INTERVAL)
+        finally:
+            await asyncio.to_thread(self.controller.end_conversation_motion, token)
 
     async def _animate_conversation(self) -> None:
         gesture = None
@@ -355,6 +469,21 @@ class WakeConversationClient(HomeBrainClient):
                     head_offset = (0.9 * (1 - math.cos(phase)), 4.0 * sway)
                 else:
                     target = rest + np.deg2rad([20, -20])
+                p = self.personality
+                if speaking and active and p.get("enabled"):
+                    mood = getattr(self.handler, "expression", "neutral")
+                    if not p["expressive"] or mood == "still":
+                        target = rest
+                    else:
+                        scale = p["expressiveness"] / 100
+                        beat = math.sin((3 + p["energy"] / 25) * now)
+                        roll, pitch, spread = {
+                            "happy": (2 * beat, 3 * beat, 19),
+                            "sad": (1, 4 + beat, -9),
+                            "curious": (5, -2 + beat, 10),
+                        }.get(mood, (beat, 2 * beat, 8))
+                        head_offset = (roll * scale, pitch * scale)
+                        target = rest + scale * np.deg2rad([-spread + 6 * beat, spread + 6 * beat])
                 if not thinking:
                     thinking_since = None
 
@@ -363,7 +492,7 @@ class WakeConversationClient(HomeBrainClient):
                 if np.max(np.abs(change)) >= math.radians(0.25):
                     position = position + np.clip(change, -ANTENNA_STEP, ANTENNA_STEP)
                     antennas = position
-                if antennas is not None or thinking or was_thinking:
+                if antennas is not None or thinking or was_thinking or head_offset is not None:
                     updated = await asyncio.to_thread(
                         self.controller.set_conversation_motion, token, antennas, head_offset,
                     )
@@ -505,6 +634,10 @@ class WakeConversationClient(HomeBrainClient):
             self._admit_robot_command(message)
         async with self.sleep_transition:
             active = self.handler.reply_wake_word is not None
+            if not active and (self.handler.playback_pending_frames or time.monotonic() < getattr(
+                self.handler, "playback_until", 0
+            )):
+                self._invalidate_voice_turn()
             self.handler.end_turn()
             self._clear_wake_history()
             if active:

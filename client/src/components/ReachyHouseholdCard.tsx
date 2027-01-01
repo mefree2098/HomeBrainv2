@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { ShieldCheck, UsersRound } from "lucide-react"
 import {
   getReachyHousehold,
+  saveGreetingPersonality,
   inviteReachyPerson,
   removeReachyPerson,
   resolveReachyDoorRequest,
@@ -33,7 +34,8 @@ function permissionSummary(identity: ReachyIdentity) {
   return "No door requests"
 }
 
-export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, cameraEnabled, onEnabledChange }: {
+export function ReachyHouseholdCard({ supportedWakeWords = [], deviceId, enabled, sensorsEnabled, cameraEnabled, onEnabledChange }: {
+  supportedWakeWords?: string[]
   deviceId: string
   enabled: boolean
   sensorsEnabled: boolean
@@ -161,6 +163,21 @@ export function ReachyHouseholdCard({ deviceId, enabled, sensorsEnabled, cameraE
                     {person.approverId && ` · Approver: ${approvers.find(account => account.id === person.approverId)?.label ?? "Unavailable"}`}
                   </p>
                 </div>
+                <label className="grid gap-1 text-xs">
+                  Default personality for greetings
+                  <select className="rounded-md border bg-background p-2 text-sm" disabled={saving}
+                    value={person.personality || ""} onChange={event => {
+                      const value = event.target.value
+                      void change(async () => {
+                        await saveGreetingPersonality(deviceId, person.id, value)
+                        setMessage(`Saved greeting preference for ${person.name}.`)
+                      })
+                    }}>
+                    <option value="">No automatic greeting</option>
+                    {supportedWakeWords.filter(word => /^hey /i.test(word)).map(word =>
+                      <option key={word} value={word.toLowerCase()}>{word.slice(4)}</option>)}
+                  </select>
+                </label>
                 <div className="flex flex-wrap gap-1">
                   <Button size="sm" variant="outline" disabled={saving} onClick={() => editPermissions(person)}>
                     Permissions<span className="sr-only"> for {person.name}</span>

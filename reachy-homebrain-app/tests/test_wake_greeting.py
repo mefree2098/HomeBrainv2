@@ -145,3 +145,49 @@ async def test_remote_stop_invalidates_greeting_already_in_the_player(client, mo
     assert result["success"], result
     assert handler.playback_epoch != epoch and not handler.playback_pending_frames
     assert handler.reply_wake_word is None
+
+
+@pytest.mark.parametrize("scenario", ["play", "left", "wake", "stop", "privacy", "multiple"])
+async def test_arrival_only_plays_while_current(client, monkeypatch, scenario):
+    client.controller.sleeping = False
+    client.handler.playback_until = 0
+    client._privacy.update(cameraEnabled=True, identityEnabled=True, presenceDetectionEnabled=True)
+    client.personality = {"enabled": True, "quietStart": 0, "quietEnd": 0, "greetings": True}
+    state = SimpleNamespace(present=True)
+    client.presence = SimpleNamespace(enabled=True, state=state)
+    client.identity_models = Mock()
+    client.identity_models.face.return_value = (
+        SimpleNamespace(vector=np.ones(128), pitch=0.5), scenario == "multiple"
+    )
+    client._identity_frame = Mock(return_value=np.ones((4, 4)))
+    invoke = AsyncMock(return_value={"greeting": {"wakeWord": "Hey Henry", "text": "Hi!"}})
+
+    async def audio(text, word, config):
+        assert word == "Hey Henry"
+        yield np.zeros(640, dtype="<i2")
+        if scenario == "left":
+            client.presence.state = SimpleNamespace(present=False)
+        if scenario == "wake":
+            client.handler.begin_turn("Hey Anna")
+        if scenario == "stop":
+            client._invalidate_voice_turn()
+        if scenario == "privacy":
+            client._privacy["cameraEnabled"] = False
+
+    monkeypatch.setitem(client._greet_arrival.__globals__, "invoke_tool", invoke)
+    monkeypatch.setitem(client._greet_arrival.__globals__, "reply_frames", audio)
+    await client._greet_arrival(client.personality, state)
+    assert invoke.await_count == int(scenario != "multiple")
+    assert client.handler.output_queue.empty() == (scenario != "play")
+
+
+async def test_idle_uses_motion_lease_and_yields_immediately(client):
+    client.controller.sleeping = False
+    client.handler.playback_until = 0
+    client.personality = {"enabled": True, "quietStart": 0, "quietEnd": 0, "expressiveness": 100}
+    client.controller.begin_conversation_motion = Mock(return_value=("token", np.zeros(2)))
+    client.controller.set_conversation_motion = Mock(side_effect=[True, False])
+    client.controller.end_conversation_motion = Mock()
+    await client._idle_gesture(client.personality, 1)
+    assert client.controller.set_conversation_motion.call_count == 2
+    client.controller.end_conversation_motion.assert_called_once_with("token")
