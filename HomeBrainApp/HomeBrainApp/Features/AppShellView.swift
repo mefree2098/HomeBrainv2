@@ -668,15 +668,16 @@ struct AppShellView: View {
     private var singleLineTopBarContent: some View {
         let compactDashboard = showsDashboardChrome && usesCondensedRegularTopBar
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: useCondensedChromeControls ? 6 : 10) {
+            HStack(spacing: compactDashboard ? 5 : (useCondensedChromeControls ? 6 : 10)) {
                 if usesSidebarDrawer {
                     drawerToggleButton
                 }
 
                 chromeBrandCluster(compact: true)
-                    .frame(maxWidth: compactDashboard ? 230 : .infinity, alignment: .leading)
+                    .frame(width: compactDashboard ? 192 : nil, alignment: .leading)
                 if showsDashboardChrome {
-                    dashboardViewMenu(compact: false)
+                    dashboardViewMenu(compact: compactDashboard)
+                        .frame(width: compactDashboard ? 144 : nil, alignment: .leading)
                 }
                 Spacer(minLength: 0)
                 if showsTopBarResourceStrip {
@@ -687,6 +688,7 @@ struct AppShellView: View {
             HBThemeToggleMenu()
             tabletDashboardControls
             notificationBellButton
+                .frame(width: compactDashboard ? chromeButtonSide + 16 : nil)
             chromeIconButton(systemImage: "gearshape") {
                 selection = .settings
             }
