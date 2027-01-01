@@ -300,3 +300,80 @@ async def test_call_requires_local_consent_before_media(client, monkeypatch, acc
 def test_startup_clears_old_motion_without_waking(client):
     assert client.robot.calls == [("stop_head_tracking", None), ("disable_wobbling", None)]
     modules[stock].app_lifecycle.wake_up_if_sleeping.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["probe", "arrival", "busy", "speech", "quiet", "sleep", "disabled"])
+async def test_idle_deadline_and_recovery(client, monkeypatch, reason):
+    client.controller.sleeping = False
+    client.controller.idle_motion_enabled = True
+    client.handler.playback_until = 0
+    client.personality = {
+        "enabled": True, "idle": True, "greetings": True, "idleSeconds": 120,
+        "quietStart": 0, "quietEnd": 0, "expressiveness": 65,
+    }
+    client.presence = SimpleNamespace(enabled=True, state=SimpleNamespace(present=False))
+    clock = 0
+    attempts = []
+
+    async def tick(_delay):
+        nonlocal clock
+        clock += 1
+        if clock > 250:
+            raise asyncio.CancelledError
+        block = clock in {60, 120}
+        client.wake_candidate = object() if block and reason == "probe" else None
+        client.presence.state = SimpleNamespace(present=block and reason == "arrival", changed_at=clock)
+        client.handler.reply_wake_word = "Hey Anna" if block and reason == "speech" else None
+        client.controller.sleeping = block and reason == "sleep"
+        client.controller.idle_motion_enabled = not (block and reason == "disabled")
+
+    async def gesture(p, index):
+        attempts.append((clock, index))
+        return reason != "busy" or clock != 120
+
+    env = client._ambient_loop.__globals__
+    monkeypatch.setitem(env, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setitem(env, "asyncio", SimpleNamespace(sleep=tick, timeout=asyncio.timeout))
+    monkeypatch.setattr(client, "_quiet", lambda p: reason == "quiet" and clock in {60, 120})
+    monkeypatch.setattr(client, "_idle_gesture", gesture)
+    monkeypatch.setattr(client, "_greet_arrival", AsyncMock(return_value=False))
+    with pytest.raises(asyncio.CancelledError):
+        await client._ambient_loop()
+    if reason in {"speech", "quiet", "sleep", "disabled"}:
+        assert attempts == [(240, 0)]
+    elif reason == "busy":
+        assert attempts == [(120, 0), (125, 0), (245, 1)]
+    else:
+        assert attempts == [(121, 0), (241, 1)]
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_idle_trajectory_and_confirmed_wake_preemption(client, monkeypatch, interrupt):
+    client.controller.sleeping = False
+    client.controller.idle_motion_enabled = True
+    client.handler.playback_until = 0
+    client.personality = {"enabled": True, "quietStart": 0, "quietEnd": 0, "expressiveness": 65}
+    robot = client.robot
+    robot.client.get_status = lambda *, wait: SimpleNamespace(
+        backend_status=SimpleNamespace(ready=True, motor_control_mode="enabled")
+    )
+    robot.get_current_head_pose = lambda: np.eye(4)
+    robot.set_target_head_pose = Mock()
+    frames = []
+
+    def target(*, head, antennas):
+        frames.append(antennas)
+        if len(frames) == 10:
+            client.wake_candidate = object()
+        if len(frames) == 15 and interrupt:
+            client.handler.reply_wake_word = "Hey Henry"
+
+    robot.set_target = target
+    monkeypatch.setitem(client._idle_gesture.__globals__, "MOTION_INTERVAL", 0)
+    completed = await client._idle_gesture(client.personality, 0)
+    assert completed is not interrupt
+    assert len(frames) == (15 if interrupt else 41)
+    robot.set_target_head_pose.assert_called_once()
+    if completed:
+        np.testing.assert_allclose(frames[-1], frames[0])
+        np.testing.assert_allclose(np.rad2deg(frames[20] - frames[0]), [1.95, 9.1])

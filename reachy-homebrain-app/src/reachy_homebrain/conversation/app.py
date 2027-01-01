@@ -383,17 +383,19 @@ class WakeConversationClient(HomeBrainClient):
             return True
         return start <= hour < end if start <= end else hour >= start or hour < end
 
-    def _available(self, p: dict) -> bool:
+    def _between_interactions(self, p: dict) -> bool:
         if p is not self.personality or not p.get("enabled") or not self._accept_wake():
             return False
         return (
             self.call is None and not self._quiet(p) and self.mirror is None
             and not self.controller.sleeping and not self._tts_lock.locked()
             and self.handler.reply_wake_word is None and self.follow_up is None
-            and self.wake_candidate is None and self.confirmation is None
             and not self.handler.playback_pending_frames
             and time.monotonic() > max(self.rearm_at, self.handler.playback_until + ECHO_TAIL_SECONDS)
         )
+
+    def _available(self, p: dict) -> bool:
+        return self._between_interactions(p) and self.wake_candidate is None and self.confirmation is None
 
     def _watching(self, p: dict) -> bool:
         return bool(
@@ -455,38 +457,52 @@ class WakeConversationClient(HomeBrainClient):
 
     async def _ambient_loop(self) -> None:
         last_idle = time.monotonic()
+        retry_at = 0.0
         arrival = None
         index = 0
         while True:
             await asyncio.sleep(1)
+            now = time.monotonic()
             p = self.personality
             state = self.presence.state if self.presence and self.presence.enabled else None
             fresh = state and state.present and state.changed_at != arrival
             if fresh:
                 arrival = state.changed_at
-            if not self._available(p):
-                last_idle = time.monotonic()
+            if not self._between_interactions(p):
+                last_idle = now
                 continue
-            if fresh and p.get("greetings") and time.monotonic() - arrival < 4:
-                last_idle = time.monotonic()
+            if not self.controller.idle_motion_enabled or not p.get("idle"):
+                last_idle = now
+            # A speculative speech check can happen many times in one idle interval.
+            # Defer starting motion but keep the deadline unless an interaction actually starts.
+            if self.wake_candidate is not None or self.confirmation is not None:
+                continue
+            if fresh and p.get("greetings") and now - arrival < 4:
                 try:
                     self.ambient_busy = True
                     async with asyncio.timeout(10):
-                        await self._greet_arrival(p, state)
+                        if await self._greet_arrival(p, state):
+                            last_idle = time.monotonic()
                 except Exception as error:
                     LOGGER.warning("Arrival greeting skipped: %s", type(error).__name__)
                 finally:
                     self.ambient_busy = False
-            elif p.get("idle") and time.monotonic() - last_idle >= p["idleSeconds"]:
-                last_idle = time.monotonic()
+            elif p.get("idle") and now >= retry_at and now - last_idle >= p["idleSeconds"]:
                 self.ambient_busy = True
                 try:
-                    await self._idle_gesture(p, index)
+                    completed = await self._idle_gesture(p, index)
                 finally:
                     self.ambient_busy = False
-                index += 1
+                if completed:
+                    LOGGER.info("Idle gesture %d completed", index % 4)
+                    last_idle = time.monotonic()
+                    index += 1
+                else:
+                    if now >= retry_at + 30:
+                        LOGGER.info("Idle gesture deferred or interrupted")
+                    retry_at = time.monotonic() + 5
 
-    async def _greet_arrival(self, p: dict, state) -> None:
+    async def _greet_arrival(self, p: dict, state) -> bool:
         epoch = self.handler.playback_epoch
 
         def current():
@@ -497,40 +513,42 @@ class WakeConversationClient(HomeBrainClient):
             )
 
         if not self.config.http_base_url.startswith("https://") or not current():
-            return
+            return False
         frame = await asyncio.to_thread(self._identity_frame)
         if frame is None or not current():
-            return
+            return False
         face, multiple = await asyncio.to_thread(self.identity_models.face, frame)
         if multiple or face is None or not current():
-            return
+            return False
         evidence = {"version": 1, "face": pack_vector(face.vector), "pitch": face.pitch}
         url = f"{self.config.http_base_url}/api/reachy-mini/{self.config.device_id}/household/greeting"
         async with aiohttp.ClientSession() as session:
             result = await invoke_tool(session, url, self.config.auth_headers(), {"evidence": evidence})
         greeting = result.get("greeting")
         if not greeting or not current():
-            return
+            return False
         frames = []
         samples = 0
         async for frame in reply_frames(greeting["text"], greeting["wakeWord"], self.config):
             samples += frame.size
             if samples > MAX_GREETING_SAMPLES or not current():
-                return
+                return False
             frames.append(frame)
         if samples and current():
             await self.handler.output_queue.put_reply(np.concatenate(frames))
+            return True
+        return False
 
-    async def _idle_gesture(self, p: dict, index: int) -> None:
+    async def _idle_gesture(self, p: dict, index: int) -> bool:
         gesture = await asyncio.to_thread(self.controller.begin_conversation_motion)
         if gesture is None:
-            return
+            return False
         token, rest = gesture
         scale = p["expressiveness"] / 100
         try:
             for step in range(41):
-                if not self._available(p):
-                    break
+                if not self._between_interactions(p):
+                    return False
                 phase = math.pi * step / 40
                 lift = scale * math.sin(phase) ** 2
                 roll, pitch, right, left = (
@@ -541,8 +559,10 @@ class WakeConversationClient(HomeBrainClient):
                 if not await asyncio.to_thread(
                     self.controller.set_conversation_motion, token, antennas, (roll * lift, pitch * lift)
                 ):
-                    break
-                await asyncio.sleep(MOTION_INTERVAL)
+                    return False
+                if step < 40:
+                    await asyncio.sleep(MOTION_INTERVAL)
+            return True
         finally:
             await asyncio.to_thread(self.controller.end_conversation_motion, token)
 
