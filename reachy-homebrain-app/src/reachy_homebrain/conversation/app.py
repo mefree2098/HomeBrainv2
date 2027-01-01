@@ -35,6 +35,7 @@ from reachy_homebrain.audio import PcmRingBuffer
 from reachy_homebrain.client import HomeBrainClient
 
 from .biometrics import BiometricModels, pack_vector
+from .gestures import HeadGesture
 from .household import (
     CAPTURE_SECONDS,
     CODE_CAPTURE_SECONDS,
@@ -123,6 +124,8 @@ class WakeConversationClient(HomeBrainClient):
         )
         self.handler.deps.homebrain_config = self.config
         self.personality = {}
+        self.mirror = None
+        self.ambient_busy = False
         self.identity_models: BiometricModels | None = None
         self.identity_capture: IdentityCapture | None = None
         self.private_capture: IdentityCapture | None = None
@@ -305,6 +308,7 @@ class WakeConversationClient(HomeBrainClient):
             asyncio.create_task(self.stream.play_loop()),
             asyncio.create_task(self._animate_conversation()),
             asyncio.create_task(self._ambient_loop()),
+            asyncio.create_task(self._mirror_loop()),
             asyncio.create_task(super()._audio_loop(stop_event)),
         ]
         try:
@@ -329,22 +333,74 @@ class WakeConversationClient(HomeBrainClient):
         if isinstance(settings, dict) and isinstance(settings.get("personality"), dict):
             self.personality = settings["personality"]
 
-    def _available(self, p: dict) -> bool:
-        if p is not self.personality or not p.get("enabled") or not self._accept_wake():
-            return False
+    @staticmethod
+    def _quiet(p: dict) -> bool:
         start, end = p["quietStart"], p["quietEnd"]
         try:
             hour = datetime.now(ZoneInfo(p["timezone"]) if p.get("timezone") else None).hour
         except (ZoneInfoNotFoundError, ValueError):
+            return True
+        return start <= hour < end if start <= end else hour >= start or hour < end
+
+    def _available(self, p: dict) -> bool:
+        if p is not self.personality or not p.get("enabled") or not self._accept_wake():
             return False
-        quiet = start <= hour < end if start <= end else hour >= start or hour < end
         return (
-            not quiet and not self.controller.sleeping and not self._tts_lock.locked()
+            not self._quiet(p) and self.mirror is None
+            and not self.controller.sleeping and not self._tts_lock.locked()
             and self.handler.reply_wake_word is None and self.follow_up is None
             and self.wake_candidate is None and self.confirmation is None
             and not self.handler.playback_pending_frames
             and time.monotonic() > max(self.rearm_at, self.handler.playback_until + ECHO_TAIL_SECONDS)
         )
+
+    def _watching(self, p: dict) -> bool:
+        return bool(
+            p is self.personality and p.get("enabled") and p.get("mirror")
+            and self.authenticated.is_set() and not self._privacy_transition and not self._privacy_fault
+            and not self._update_quiescing and not self.sleep_transition.locked()
+            and self._privacy["cameraEnabled"] and self._privacy["presenceDetectionEnabled"]
+            and self.presence and self.presence.enabled and self.presence.state.present
+            and self.controller.idle_motion_enabled and not self.controller.sleeping
+            and self.identity_models and not self.ambient_busy and not self._tts_lock.locked()
+            and not self.handler.household_active and not self.handler.command_ready
+            and not self.handler.playback_pending_frames and time.monotonic() > self.handler.playback_until
+        )
+
+    def _watch_pose(self, p: dict):
+        if self._watching(p):
+            frame = self.robot.media.get_frame()
+            if frame is not None and self._watching(p):
+                return self.identity_models.head_pose(frame)
+        return None
+
+    async def _mirror_loop(self) -> None:
+        detector = HeadGesture()
+        while True:
+            await asyncio.sleep(0.1)
+            p = self.personality
+            if not self._watching(p) or self._quiet(p):
+                detector.samples.clear()
+                continue
+            state = self.presence.state
+            try:
+                pose = await asyncio.to_thread(self._watch_pose, p)
+            except Exception as error:
+                LOGGER.debug("Gesture observation unavailable: %s", type(error).__name__)
+                detector.samples.clear()
+                await asyncio.sleep(2)
+                continue
+            if not self._watching(p) or self.presence.state is not state:
+                detector.samples.clear()
+                continue
+            motion = detector.observe(time.monotonic(), pose)
+            if motion:
+                self.mirror = (motion, time.monotonic(), p, state)
+                try:
+                    await asyncio.sleep(1.1)
+                finally:
+                    self.mirror = None
+                await asyncio.sleep(3)
 
     async def _ambient_loop(self) -> None:
         last_idle = time.monotonic()
@@ -363,13 +419,20 @@ class WakeConversationClient(HomeBrainClient):
             if fresh and p.get("greetings") and time.monotonic() - arrival < 4:
                 last_idle = time.monotonic()
                 try:
+                    self.ambient_busy = True
                     async with asyncio.timeout(10):
                         await self._greet_arrival(p, state)
                 except Exception as error:
                     LOGGER.warning("Arrival greeting skipped: %s", type(error).__name__)
+                finally:
+                    self.ambient_busy = False
             elif p.get("idle") and time.monotonic() - last_idle >= p["idleSeconds"]:
                 last_idle = time.monotonic()
-                await self._idle_gesture(p, index)
+                self.ambient_busy = True
+                try:
+                    await self._idle_gesture(p, index)
+                finally:
+                    self.ambient_busy = False
                 index += 1
 
     async def _greet_arrival(self, p: dict, state) -> None:
@@ -439,6 +502,10 @@ class WakeConversationClient(HomeBrainClient):
             while True:
                 await asyncio.sleep(MOTION_INTERVAL)
                 active = self.handler.reply_wake_word is not None and not self.handler.household_active
+                mirror = self.mirror
+                if mirror and (not self._watching(mirror[2]) or mirror[3] is not self.presence.state):
+                    self.mirror = mirror = None
+                active = active or mirror is not None
                 if active and not was_active and gesture is None:
                     gesture = await asyncio.to_thread(self.controller.begin_conversation_motion)
                     if gesture is not None:
@@ -484,6 +551,11 @@ class WakeConversationClient(HomeBrainClient):
                         }.get(mood, (beat, 2 * beat, 8))
                         head_offset = (roll * scale, pitch * scale)
                         target = rest + scale * np.deg2rad([-spread + 6 * beat, spread + 6 * beat])
+                if mirror:
+                    phase = min(1.0, now - mirror[1])
+                    wave = math.sin(math.tau * phase) * math.sin(math.pi * phase)
+                    head_offset = (0, 12 * wave, 0) if mirror[0] == "nod" else (0, 0, 16 * wave)
+                    target = rest
                 if not thinking:
                     thinking_since = None
 

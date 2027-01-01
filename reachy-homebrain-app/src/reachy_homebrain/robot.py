@@ -622,7 +622,7 @@ class RobotController:
         self,
         token: tuple[int, int],
         antennas: np.ndarray | None,
-        head_offset: tuple[float, float] | None = None,
+        head_offset: tuple[float, float] | tuple[float, float, float] | None = None,
     ) -> bool:
         if not self._lock.acquire(blocking=False):
             return False
@@ -644,8 +644,10 @@ class RobotController:
                     if self._conversation_head is not None:
                         self.tracking.blend_conversation_motion(True)
                 if head_offset is not None and self._conversation_head is not None:
-                    roll, pitch = head_offset
-                    head = self._conversation_head[1] @ _head_pose(roll_deg=roll, pitch_deg=pitch)
+                    roll, pitch, *yaw = head_offset
+                    head = self._conversation_head[1] @ _head_pose(
+                        roll_deg=roll, pitch_deg=pitch, yaw_deg=yaw[0] if yaw else 0
+                    )
                     self.robot.set_target(head=head, antennas=antennas)
                     return True
                 if antennas is not None:

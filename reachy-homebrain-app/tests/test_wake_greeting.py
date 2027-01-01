@@ -191,3 +191,33 @@ async def test_idle_uses_motion_lease_and_yields_immediately(client):
     await client._idle_gesture(client.personality, 1)
     assert client.controller.set_conversation_motion.call_count == 2
     client.controller.end_conversation_motion.assert_called_once_with("token")
+
+
+async def test_mirror_without_wake_yields_to_camera_privacy(client):
+    client.controller.sleeping = False
+    client.controller.idle_motion_enabled = True
+    client.handler.playback_until = 0
+    client._privacy.update(cameraEnabled=True, presenceDetectionEnabled=True, identityEnabled=False)
+    state = SimpleNamespace(present=True)
+    client.presence = SimpleNamespace(enabled=True, state=state)
+    client.identity_models = Mock()
+    client.personality = {"enabled": True, "mirror": True, "quietStart": 0, "quietEnd": 0}
+    client.controller.begin_conversation_motion = Mock(return_value=("lease", np.zeros(2)))
+    client.controller.set_conversation_motion = Mock(return_value=True)
+    client.controller.end_conversation_motion = Mock()
+    assert client._watching(client.personality)
+    client.mirror = ("shake", asyncio.get_running_loop().time(), client.personality, state)
+    task = asyncio.create_task(client._animate_conversation())
+    try:
+        await asyncio.sleep(0.18)
+        client._privacy["cameraEnabled"] = False
+        await asyncio.sleep(0.12)
+        assert client.mirror is None
+        assert not client._watching(client.personality)
+        assert client.handler.reply_wake_word is None
+        calls = client.controller.set_conversation_motion.call_args_list
+        assert any(abs(call.args[2][2]) > 0 for call in calls)
+        client.controller.end_conversation_motion.assert_called_once_with("lease")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

@@ -170,7 +170,7 @@ class BiometricModels:
         }
         self.lock = Lock()
 
-    def face(self, frame: np.ndarray) -> tuple[Face | None, bool]:
+    def _landmarks(self, frame: np.ndarray) -> tuple[tuple | None, bool]:
         if frame.ndim != 3 or frame.shape[2] != 3 or frame.dtype != np.uint8:
             return None, False
         rows, cols = frame.shape[:2]
@@ -202,7 +202,22 @@ class BiometricModels:
             return None, False
         # Projection removes much of the effect of distance, roll, and vertical translation.
         pitch = float(np.dot(nose - eyes, axis) / distance**2)
-        aligned = align_face(frame, points / scale)
+        return (points / scale, pitch, axis, nose - eyes, distance, eyes), False
+
+    def head_pose(self, frame: np.ndarray) -> tuple | None:
+        result, _ = self._landmarks(frame)
+        if result is None:
+            return None
+        _, pitch, axis, offset, distance, eyes = result
+        yaw = float((offset[0] * axis[1] - offset[1] * axis[0]) / distance**2)
+        return pitch, yaw, float(eyes[0]), float(eyes[1]), float(distance)
+
+    def face(self, frame: np.ndarray) -> tuple[Face | None, bool]:
+        result, multiple = self._landmarks(frame)
+        if result is None:
+            return None, multiple
+        points, pitch, *_ = result
+        aligned = align_face(frame, points)
         with self.lock:
             raw, = self.sessions["sface"].run(None, {"data": aligned[:, :, ::-1].transpose(2, 0, 1)[None]})
         embedding = normalized(raw, 128)

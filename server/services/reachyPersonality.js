@@ -1,5 +1,5 @@
 const defaults = {
-  enabled: false, timezone: '', greetings: false, cooldownMinutes: 60, idle: true, expressive: true, continuity: true, eggs: true,
+  enabled: false, mirror: false, timezone: '', greetings: false, cooldownMinutes: 60, idle: true, expressive: true, continuity: true, eggs: true,
   curiosity: 65, playfulness: 60, talkativeness: 35, humor: 60, sarcasm: 10,
   energy: 55, expressiveness: 65, proactivity: 40,
   idleSeconds: 120, moodMinutes: 10, quietStart: 22, quietEnd: 7
