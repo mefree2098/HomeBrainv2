@@ -1,0 +1,11 @@
+Planet, Sun, cloud and Milky Way maps © Solar System Scope
+https://www.solarsystemscope.com/textures/
+Creative Commons Attribution 4.0 https://creativecommons.org/licenses/by/4.0/
+Original JPEG maps, lit and composited at runtime.
+
+Starlink orbital elements from CelesTrak GP, 2027-01-01 UTC
+https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink&FORMAT=csv
+Complete catalog. SGP4 via satellite.js 6.0.1 (MIT, see SatelliteLicense.txt).
+
+Digital Home lighting environment by Poly Haven (CC0)
+https://polyhaven.com/a/qwantani_moonrise

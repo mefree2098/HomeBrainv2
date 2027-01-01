@@ -6,6 +6,7 @@ import SwiftUI
 import UIKit
 
 private struct DashboardTempestStationSnapshot {
+    var stationID: Int? = nil
     let name: String
     let room: String
     let observedAt: String?
@@ -38,6 +39,7 @@ private struct DashboardTempestStationSnapshot {
         let status = JSON.object(station["status"])
 
         return DashboardTempestStationSnapshot(
+            stationID: dashboardOptionalInt(station["stationId"]),
             name: JSON.string(station, "name", fallback: "Tempest Station"),
             room: JSON.string(station, "room", fallback: "Outside"),
             observedAt: JSON.optionalString(station, "observedAt"),
@@ -231,6 +233,7 @@ private struct DashboardClimateSource {
 }
 
 private struct DashboardWeatherSnapshot {
+    var code: Int? = nil
     let fetchedAt: String
     let locationName: String
     let source: DashboardWeatherLocationMode
@@ -271,6 +274,7 @@ private struct DashboardWeatherSnapshot {
         }
 
         return DashboardWeatherSnapshot(
+            code: dashboardOptionalInt(current["weatherCode"]),
             fetchedAt: JSON.string(root, "fetchedAt"),
             locationName: JSON.string(location, "name", fallback: "Saved location"),
             source: source,
@@ -935,6 +939,9 @@ struct DashboardView: View {
     @State private var pendingControlDeviceIds: Set<String> = []
     @State private var deviceEnergySamplesByDeviceID: [String: [DashboardDeviceEnergySample]] = [:]
     @State private var deviceEnergyLoadingDeviceIDs: Set<String> = []
+    @Environment(AmbientFeed.self) private var ambientFeed: AmbientFeed?
+    @State private var ambientWeather: DashboardWeatherSnapshot?
+    @AppStorage("ambient.scene") private var ambientScene = AmbientScene.earth
     @State private var weatherByWidgetID: [String: DashboardWeatherSnapshot] = [:]
     @State private var weatherErrorsByWidgetID: [String: String] = [:]
     @State private var weatherRequestKeyByWidgetID: [String: String] = [:]
@@ -990,6 +997,19 @@ struct DashboardView: View {
     private var usesHeroSplitLayout: Bool { !usesPortraitCompactLayout && (useLandscapeCompactLayout || layoutWidth >= 860) }
     private var supportsTwoColumnCards: Bool { !usesPortraitCompactLayout && (useLandscapeCompactLayout || layoutWidth >= 820) }
     private var usesCompactWidgetToolbar: Bool { usesPortraitCompactLayout || layoutWidth < 440 }
+    private var usesTabletDashboard: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && !isCompact && !dashboardDynamicTypeSize.isAccessibilitySize
+    }
+
+    @ViewBuilder
+    private func dashboardInset(cornerRadius: CGFloat, variant: HBGlassVariant = .panelSoft) -> some View {
+        if usesTabletDashboard {
+            HBGlassBackground(cornerRadius: cornerRadius, variant: variant)
+        } else {
+            HBDeviceSurface(cornerRadius: cornerRadius, inset: true)
+        }
+    }
+
     private var expandsDashboardLists: Bool { usesPortraitCompactLayout || dashboardDynamicTypeSize.isAccessibilitySize }
     private var isPresentingWeatherInfoSheet: Binding<Bool> {
         Binding(
@@ -1450,6 +1470,22 @@ struct DashboardView: View {
         .task {
             await loadDashboard()
         }
+        .onChange(of: ambientReadings, initial: true) { _, value in ambientFeed?.readings = value }
+        .task(id: "\(ambientScene.rawValue)-\(scenePhase)-\(visibleWeatherWidgets.isEmpty)") {
+            guard UIDevice.current.userInterfaceIdiom == .pad, ambientScene != .off,
+                  scenePhase == .active, visibleWeatherWidgets.isEmpty else { return }
+            if previewMode {
+                ambientWeather = .preview(mode: .saved, query: nil, includeTempest: true)
+                return
+            }
+            while !Task.isCancelled {
+                if let response = try? await session.apiClient.post("/api/weather/current", body: [:]) {
+                    let root = JSON.object(response)
+                    ambientWeather = DashboardWeatherSnapshot.from(root["weather"] ?? JSON.object(root["data"])["weather"])
+                }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
         .task(id: dashboardWeatherRefreshTaskKey) {
             guard !previewMode, scenePhase == .active, !visibleWeatherWidgets.isEmpty else { return }
 
@@ -1560,22 +1596,22 @@ struct DashboardView: View {
     }
 
     private func dashboardWidgetPanel(_ widget: DashboardWidgetItem, index: Int, availableWidth: CGFloat? = nil) -> some View {
-        let bare = !isEditingDashboard && !widget.minimized && (widget.type == .summary || widget.type == .device)
+        let bare = !usesTabletDashboard && !isEditingDashboard && !widget.minimized && (widget.type == .summary || widget.type == .device)
         let constrainedContentWidth = availableWidth.map {
             max($0 - (bare ? 0 : dashboardWidgetPanelHorizontalPadding * 2), 1)
         }
 
-        return HBDevicePanel(bare: bare, inset: dashboardWidgetPanelHorizontalPadding) {
+        return HBDevicePanel(bare: bare, glass: usesTabletDashboard, inset: dashboardWidgetPanelHorizontalPadding) {
             VStack(alignment: .leading, spacing: 12) {
-            if isEditingDashboard || widget.minimized || (widget.type != .hero && widget.type != .summary && widget.type != .device) {
+            if usesTabletDashboard || isEditingDashboard || widget.minimized || (widget.type != .hero && widget.type != .summary && widget.type != .device) {
             if usesCompactWidgetToolbar {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(dashboardWidgetDisplayTitle(widget), systemImage: widgetSystemImage(widget.type))
-                        .font(HBTypography.body(.headline, weight: .semibold))
+                        .font(usesTabletDashboard ? HBTypography.display(size: 18, weight: .bold) : HBTypography.body(.headline, weight: .semibold))
                         .foregroundStyle(HBPalette.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                        if isEditingDashboard {
+                        if usesTabletDashboard || isEditingDashboard {
                         HStack(spacing: 8) {
                             HBBadge(
                                 text: widget.size.title,
@@ -1595,12 +1631,15 @@ struct DashboardView: View {
             } else {
                 HStack(alignment: .top, spacing: 12) {
                     Label(dashboardWidgetDisplayTitle(widget), systemImage: widgetSystemImage(widget.type))
-                        .font(HBTypography.body(.headline, weight: .semibold))
+                        .font(usesTabletDashboard ? HBTypography.display(size: 18, weight: .bold) : HBTypography.body(.headline, weight: .semibold))
                         .foregroundStyle(HBPalette.textPrimary)
 
                         Spacer(minLength: 8)
 
-                        if isEditingDashboard {
+                        if usesTabletDashboard && !isEditingDashboard {
+                            HBBadge(text: widget.size.title, foreground: HBPalette.textPrimary,
+                                    background: HBPalette.panelSoft.opacity(0.92), stroke: HBPalette.panelStrokeStrong)
+                        } else if isEditingDashboard {
                             HStack(spacing: 8) {
                                 if widget.type == .devices {
                                     widgetToolbarButton(systemImage: "checklist") {
@@ -2431,9 +2470,9 @@ struct DashboardView: View {
 
     private func securityPanel(for widget: DashboardWidgetItem, availableWidth: CGFloat) -> some View {
         let compact = widget.size == .small
-        let stackedHeaders = expandsDashboardLists || availableWidth < 440
+        let stackedHeaders = expandsDashboardLists || availableWidth < (usesTabletDashboard ? 420 : 440)
         let insetWidth = max(availableWidth - (compact ? 24 : 28), 1)
-        let sensorColumns = securityColumns(availableWidth: availableWidth, minimumWidth: minimumDeviceCardWidth, maximumCount: 3)
+        let sensorColumns = securityColumns(availableWidth: availableWidth, minimumWidth: usesTabletDashboard ? 132 : minimumDeviceCardWidth, maximumCount: 3)
         let sensorWidth = (availableWidth - CGFloat(sensorColumns.count - 1) * 8) / CGFloat(sensorColumns.count)
         let sensorFooterParts = [
             securityZonesTotal > 0 ? "\(securityZonesActive)/\(securityZonesTotal) active" : "No sensors detected",
@@ -2492,7 +2531,7 @@ struct DashboardView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(HBDeviceSurface(cornerRadius: compact ? 14 : 16, inset: true))
+                    .background(dashboardInset(cornerRadius: compact ? 14 : 16))
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -2527,7 +2566,7 @@ struct DashboardView: View {
                 }
             }
             .padding(compact ? 12 : 14)
-            .background(HBDeviceSurface(cornerRadius: compact ? 16 : 18, inset: true))
+            .background(dashboardInset(cornerRadius: compact ? 16 : 18))
 
             VStack(alignment: .leading, spacing: 12) {
                 if stackedHeaders {
@@ -2568,7 +2607,7 @@ struct DashboardView: View {
                 }
             }
             .padding(compact ? 12 : 14)
-            .background(HBDeviceSurface(cornerRadius: compact ? 16 : 18, inset: true))
+            .background(dashboardInset(cornerRadius: compact ? 16 : 18))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2590,12 +2629,15 @@ struct DashboardView: View {
                     securityAlarmHeaderActions(compact: true)
                 }
             }
+            if usesTabletDashboard {
+                Capsule().fill(securityStatusAccent).frame(width: compact ? 38 : 46, height: 4)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(compact ? 12 : 14)
         .background(
             ZStack {
-                HBDeviceSurface(cornerRadius: compact ? 16 : 18, inset: true)
+                dashboardInset(cornerRadius: compact ? 16 : 18, variant: securityStateBackgroundVariant)
                 shape
                     .fill(securityStateBackgroundTint.opacity(securityStateBackgroundOpacity))
             }
@@ -2612,18 +2654,18 @@ struct DashboardView: View {
     private func securityAlarmStateLabels(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 0 : 1) {
             Text("Alarm State")
-                .font(HBTypography.body(.caption, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                 .textCase(.uppercase)
-                .tracking(1.0)
+                .tracking(usesTabletDashboard ? 2.4 : 1.0)
                 .foregroundStyle(securityStateTitleColor)
 
             Text(securityStatusLabel)
-                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: compact ? 24 : 28, weight: .bold) : .system(.largeTitle, design: .rounded, weight: .bold))
                 .foregroundStyle(securityStateValueColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
 
-            Text("\(securityStatusDetail) • \(systemStatus)")
+            Text(usesTabletDashboard ? "\(securityStatusDetail) • \(securityPlatformStatusText) • \(systemStatus)" : "\(securityStatusDetail) • \(systemStatus)")
                 .font(HBTypography.body(size: compact ? 12 : 13, weight: .medium))
                 .foregroundStyle(securityStateDetailColor)
                 .lineLimit(2)
@@ -2635,9 +2677,9 @@ struct DashboardView: View {
     private func securitySensorHeaderText() -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Security Sensors")
-                .font(HBTypography.body(.caption, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                 .textCase(.uppercase)
-                .tracking(1.0)
+                .tracking(usesTabletDashboard ? 2.4 : 1.0)
                 .foregroundStyle(HBPalette.textMuted)
 
             Text("Tap a sensor to open its device page.")
@@ -2651,7 +2693,7 @@ struct DashboardView: View {
     private func securitySirenOutputHeaderText() -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Alarm Sirens")
-                .font(HBTypography.body(.caption, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                 .tracking(0.7)
                 .textCase(.uppercase)
                 .foregroundStyle(HBPalette.textSecondary)
@@ -2666,9 +2708,9 @@ struct DashboardView: View {
     private func securityDoorLocksHeaderText() -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Door Locks")
-                .font(HBTypography.body(.caption, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                 .textCase(.uppercase)
-                .tracking(1.0)
+                .tracking(usesTabletDashboard ? 2.4 : 1.0)
                 .foregroundStyle(HBPalette.textMuted)
 
             Text("Tap a lock tile to toggle locked or unlocked.")
@@ -2878,6 +2920,19 @@ struct DashboardView: View {
         }
     }
 
+    private var securityPlatformStatusText: String {
+        switch (securityHomeBrainPlatformEnabled, securitySmartThingsPlatformEnabled) {
+        case (true, true):
+            return "HomeBrain + SmartThings"
+        case (true, false):
+            return "HomeBrain native"
+        case (false, true):
+            return "SmartThings"
+        default:
+            return "No security platform"
+        }
+    }
+
     private var securityStatusAccent: Color {
         switch securityAlarmStateKey {
         case "armedstay", "armedhome":
@@ -2978,7 +3033,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(securityPinPromptTitle)
-                    .font(.system(.title2, design: .rounded, weight: .bold))
+                    .font(usesTabletDashboard ? HBTypography.display(size: 20, weight: .bold) : .system(.title2, design: .rounded, weight: .bold))
                     .foregroundStyle(HBPalette.textPrimary)
                 Text(securityPinPromptMessage)
                     .font(HBTypography.body(.subheadline))
@@ -2992,7 +3047,7 @@ struct DashboardView: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
                 .frame(height: 54)
-                .background(HBDeviceSurface(cornerRadius: 18, inset: true))
+                .background(dashboardInset(cornerRadius: 18))
                 .onChange(of: securityPinEntry) { _, newValue in
                     let filtered = String(newValue.filter(\.isNumber).prefix(8))
                     if filtered != newValue {
@@ -3024,7 +3079,7 @@ struct DashboardView: View {
         }
         .padding(22)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(HBDeviceSurface(cornerRadius: 0, inset: true))
+        .background(dashboardInset(cornerRadius: 0))
     }
 
     private var securityPinPromptTitle: String {
@@ -3189,7 +3244,7 @@ struct DashboardView: View {
             }
             .foregroundStyle(foreground)
             .padding(.horizontal, compact ? 10 : 12)
-            .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 44)
+            .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: usesTabletDashboard && compact ? (prominent ? 34 : 30) : 44)
             .background(
                 Capsule()
                     .fill(
@@ -3218,6 +3273,8 @@ struct DashboardView: View {
                     .stroke(Color.white.opacity(prominent ? 0.16 : 0), lineWidth: prominent ? 1 : 0)
             )
             .shadow(color: prominent ? background.opacity(0.44) : .clear, radius: prominent ? 14 : 0, x: 0, y: prominent ? 8 : 0)
+            .frame(minHeight: 44, alignment: .top)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .allowsHitTesting(enabled)
@@ -3308,7 +3365,7 @@ struct DashboardView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(HBPalette.textSecondary)
                 .frame(width: 32, height: 32)
-                .background(HBDeviceSurface(cornerRadius: 12, inset: true))
+                .background(dashboardInset(cornerRadius: 12))
         }
         .buttonStyle(.plain)
         .disabled(isSavingSecuritySirenSelection)
@@ -3327,7 +3384,7 @@ struct DashboardView: View {
                     Text("Alarm Sirens")
                         .font(HBTypography.display(size: 12, weight: .bold))
                         .textCase(.uppercase)
-                        .tracking(1.0)
+                        .tracking(usesTabletDashboard ? 2.4 : 1.0)
                         .foregroundStyle(HBPalette.textMuted)
 
                     Text("Selected sirens sound when the alarm is triggered.")
@@ -3352,7 +3409,7 @@ struct DashboardView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+                    .background(dashboardInset(cornerRadius: 14))
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -3438,7 +3495,7 @@ struct DashboardView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(HBPalette.textSecondary)
                 .frame(width: 32, height: 32)
-                .background(HBDeviceSurface(cornerRadius: 12, inset: true))
+                .background(dashboardInset(cornerRadius: 12))
         }
         .buttonStyle(.plain)
         .popover(isPresented: $isPresentingSecuritySensorPicker, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
@@ -3456,7 +3513,7 @@ struct DashboardView: View {
                     Text("Visible Sensors")
                         .font(HBTypography.display(size: 12, weight: .bold))
                         .textCase(.uppercase)
-                        .tracking(1.0)
+                        .tracking(usesTabletDashboard ? 2.4 : 1.0)
                         .foregroundStyle(HBPalette.textMuted)
 
                     Text("Grouped by assigned room.")
@@ -3483,7 +3540,7 @@ struct DashboardView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
-                    .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+                    .background(dashboardInset(cornerRadius: 14))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .stroke(HBPalette.panelStrokeStrong, lineWidth: 1)
@@ -3498,7 +3555,7 @@ struct DashboardView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+                    .background(dashboardInset(cornerRadius: 14))
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -3788,7 +3845,7 @@ struct DashboardView: View {
         .padding(.horizontal, 9)
         .padding(.vertical, compact ? 8 : 9)
         .frame(maxWidth: .infinity, minHeight: compact ? 60 : 66, alignment: .leading)
-        .background(HBDeviceSurface(cornerRadius: compact ? 12 : 14, inset: true))
+        .background(dashboardInset(cornerRadius: compact ? 12 : 14))
         .overlay(
             RoundedRectangle(cornerRadius: compact ? 12 : 14, style: .continuous)
                 .stroke(tint.opacity(0.32), lineWidth: 1)
@@ -3831,7 +3888,7 @@ struct DashboardView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+            .background(dashboardInset(cornerRadius: 14))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(isSelected ? HBPalette.accentRed.opacity(0.5) : HBPalette.panelStrokeStrong, lineWidth: 1)
@@ -3854,7 +3911,7 @@ struct DashboardView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(HBDeviceSurface(cornerRadius: 16, inset: true))
+        .background(dashboardInset(cornerRadius: 16))
     }
 
     private func securitySensorPickerRow(_ sensor: DashboardSecuritySensorItem) -> some View {
@@ -3884,7 +3941,7 @@ struct DashboardView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+            .background(dashboardInset(cornerRadius: 14))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(isVisible ? HBPalette.accentBlue.opacity(0.45) : HBPalette.panelStrokeStrong, lineWidth: 1)
@@ -3904,44 +3961,93 @@ struct DashboardView: View {
             guard let deviceID = sensor.localDeviceId else { return }
             onOpenDevice?(deviceID)
         } label: {
-            rowLayout {
-                HBDeviceSymbol(
-                    symbol: sensor.sensorType == "motion" ? "sensor.tag.radiowaves.forward" : "door.left.hand.closed",
-                    accent: tone,
-                    glowingLight: false
+            if usesTabletDashboard {
+                let compact = availableWidth < 135
+                ViewThatFits(in: .horizontal) {
+                    tabletSensorDetails(sensor, compact: compact, batteryBelow: false, tone: tone)
+                    tabletSensorDetails(sensor, compact: compact, batteryBelow: true, tone: tone)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, compact ? 8 : 9)
+                .frame(maxWidth: .infinity, minHeight: compact ? 64 : 70, alignment: .leading)
+                .background(HBGlassBackground(cornerRadius: compact ? 12 : 14, variant: .panelSoft))
+                .overlay(
+                    RoundedRectangle(cornerRadius: compact ? 12 : 14, style: .continuous)
+                        .stroke(
+                            canOpenDevice
+                                ? tone.opacity(0.32)
+                                : HBPalette.panelStroke.opacity(0.45),
+                            lineWidth: 1
+                        )
                 )
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(sensor.name)
-                        .font(HBTypography.body(.subheadline, weight: .semibold))
-                        .foregroundStyle(HBPalette.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            securitySensorStatus(sensor, tone: tone)
-                            Spacer(minLength: 0)
-                            if let batteryLevel = sensor.batteryLevel {
-                                HBBatteryIndicator(percent: batteryLevel, compact: true)
-                                    .fixedSize()
+                .opacity(canOpenDevice ? 1 : 0.84)
+            } else {
+                rowLayout {
+                    HBDeviceSymbol(
+                        symbol: sensor.sensorType == "motion" ? "sensor.tag.radiowaves.forward" : "door.left.hand.closed",
+                        accent: tone,
+                        glowingLight: false
+                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(sensor.name)
+                            .font(HBTypography.body(.subheadline, weight: .semibold))
+                            .foregroundStyle(HBPalette.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                securitySensorStatus(sensor, tone: tone)
+                                Spacer(minLength: 0)
+                                if let batteryLevel = sensor.batteryLevel {
+                                    HBBatteryIndicator(percent: batteryLevel, compact: true)
+                                        .fixedSize()
+                                }
                             }
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            securitySensorStatus(sensor, tone: tone)
-                            if let batteryLevel = sensor.batteryLevel {
-                                HBBatteryIndicator(percent: batteryLevel, compact: true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                securitySensorStatus(sensor, tone: tone)
+                                if let batteryLevel = sensor.batteryLevel {
+                                    HBBatteryIndicator(percent: batteryLevel, compact: true)
+                                }
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
+                .background(dashboardInset(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(tone.opacity(0.22), lineWidth: 1))
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
-            .background(HBDeviceSurface(cornerRadius: 16, inset: true))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(tone.opacity(0.22), lineWidth: 1))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("dashboard-sensor-\(sensor.id)")
         .disabled(!canOpenDevice)
+    }
+
+    private func tabletSensorDetails(_ sensor: DashboardSecuritySensorItem, compact: Bool, batteryBelow: Bool, tone: Color) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 6) {
+                Text(sensor.name)
+                    .font(HBTypography.body(size: compact ? 12 : 13.5, weight: .semibold))
+                    .foregroundStyle(HBPalette.textPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: !batteryBelow, vertical: true)
+                if !batteryBelow, let battery = sensor.batteryLevel {
+                    Spacer(minLength: 0)
+                    HBBatteryIndicator(percent: battery, compact: true).fixedSize()
+                }
+            }
+            HStack(spacing: 4) {
+                Text(compactSecurityStatusText(for: sensor))
+                    .font(HBTypography.body(size: 10, weight: .semibold))
+                    .foregroundStyle(tone)
+                    .lineLimit(1)
+                if batteryBelow, let battery = sensor.batteryLevel {
+                    Spacer(minLength: 0)
+                    HBBatteryIndicator(percent: battery, compact: true).fixedSize()
+                }
+            }
+        }
     }
 
     private func securitySensorStatus(_ sensor: DashboardSecuritySensorItem, tone: Color) -> some View {
@@ -3965,7 +4071,7 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 8) {
                     Text(doorLock.name)
-                        .font(HBTypography.body(.subheadline, weight: .semibold))
+                        .font(usesTabletDashboard ? HBTypography.body(size: compact ? 11 : 12, weight: .semibold) : HBTypography.body(.subheadline, weight: .semibold))
                         .foregroundStyle(HBPalette.textPrimary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -3983,14 +4089,14 @@ struct DashboardView: View {
                 }
 
                 Text(!doorLock.isOnline ? "Offline" : doorLock.stateLabel)
-                    .font(HBTypography.body(.caption))
+                    .font(usesTabletDashboard ? HBTypography.body(size: 10, weight: .semibold) : HBTypography.body(.caption))
                     .foregroundStyle(badgeColors.foreground)
                     .lineLimit(1)
             }
             .padding(.horizontal, 9)
             .padding(.vertical, compact ? 9 : 10)
             .frame(maxWidth: .infinity, minHeight: compact ? 66 : 72, alignment: .leading)
-            .background(HBDeviceSurface(cornerRadius: compact ? 14 : 16, inset: true))
+            .background(dashboardInset(cornerRadius: compact ? 14 : 16))
             .overlay(
                 RoundedRectangle(cornerRadius: compact ? 14 : 16, style: .continuous)
                     .stroke(canToggle ? HBPalette.panelStrokeStrong : HBPalette.panelStroke.opacity(0.45), lineWidth: 1)
@@ -4008,7 +4114,7 @@ struct DashboardView: View {
         let tabletCompactWeatherGrid = widget.size == .medium && dashboardGridColumnCount == 2 && !usesPortraitCompactLayout
         let compactWeatherHeader = compact || tabletCompactWeatherGrid
         let stackedHeroLayout = availableWidth < 600 || expandsDashboardLists
-        let headlineFontSize: CGFloat = compact ? 44 : (tabletCompactWeatherGrid ? 48 : 56)
+        let headlineFontSize: CGFloat = usesTabletDashboard ? (compact ? 34 : (tabletCompactWeatherGrid ? 38 : 42)) : (compact ? 44 : 56)
         let weatherGlyphSize: CGFloat = compact ? 36 : (tabletCompactWeatherGrid ? 38 : 44)
         let weatherGlyphFrame: CGFloat = compact ? 50 : (tabletCompactWeatherGrid ? 54 : 58)
         let snapshot = weatherByWidgetID[widget.id]
@@ -4017,15 +4123,96 @@ struct DashboardView: View {
         return VStack(alignment: .leading, spacing: condensed ? 12 : 14) {
             if let snapshot {
                 Group {
-                    if stackedHeroLayout {
+                    if usesTabletDashboard && tabletCompactWeatherGrid && availableWidth >= 410 {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .top, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Local Forecast")
+                                        .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
+                                        .textCase(.uppercase)
+                                        .tracking(usesTabletDashboard ? 2.4 : 1.0)
+                                        .foregroundStyle(HBPalette.textMuted)
+
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text(formattedTemperature(snapshot.displayTemperatureF))
+                                            .font(HBTypography.body(size: headlineFontSize, weight: .bold))
+                                            .foregroundStyle(HBPalette.textPrimary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.78)
+
+                                        Text("Feels like \(formattedTemperature(snapshot.displayFeelsLikeF))")
+                                            .font(HBTypography.body(size: 14, weight: .medium))
+                                            .foregroundStyle(HBPalette.textSecondary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.82)
+                                    }
+                                }
+
+                                Spacer(minLength: 8)
+
+                                VStack(alignment: .trailing, spacing: 6) {
+                                    weatherOutdoorClimateRow(
+                                        snapshot: snapshot,
+                                        widgetID: widget.id,
+                                        compact: true,
+                                        includeIcon: true,
+                                        weatherGlyphSize: weatherGlyphSize,
+                                        weatherGlyphFrame: weatherGlyphFrame
+                                    )
+
+                                    weatherIndoorClimateRow(
+                                        widgetID: widget.id,
+                                        indoorAir: snapshot.indoorAir,
+                                        compact: true
+                                    )
+                                }
+                            }
+
+                            HStack(alignment: .top, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(snapshot.condition)
+                                        .font(HBTypography.body(size: 15, weight: .semibold))
+                                        .foregroundStyle(HBPalette.textPrimary)
+
+                                    Label(snapshot.locationName, systemImage: "mappin.and.ellipse")
+                                        .font(HBTypography.body(size: 13, weight: .medium))
+                                        .foregroundStyle(HBPalette.textSecondary)
+                                        .lineLimit(1)
+
+                                    HBWeatherSyncCaption(value: snapshot.lastSyncedAt)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+
+                                Spacer(minLength: 8)
+
+                                HStack(spacing: 5) {
+                                    if let tempest = snapshot.tempest {
+                                        HBTempestBatteryBadge(volts: tempest.batteryVolts)
+                                            .fixedSize(horizontal: true, vertical: false)
+
+                                        HBBadge(
+                                            text: tempest.websocketConnected ? "Tempest Live" : "Tempest Snapshot",
+                                            foreground: HBPalette.textPrimary,
+                                            background: HBPalette.heroCore.opacity(0.22),
+                                            stroke: HBPalette.heroCore.opacity(0.42)
+                                        )
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    }
+
+                                    weatherSourceBadge(text: snapshot.sourceBadgeLabel, compact: true)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                            }
+                        }
+                    } else if stackedHeroLayout {
                         weatherAdaptiveSummary(snapshot: snapshot, widgetID: widget.id, compact: compact, availableWidth: availableWidth)
                     } else {
                         HStack(alignment: .top, spacing: 12) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Local Forecast")
-                                    .font(HBTypography.body(.caption, weight: .bold))
+                                    .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                                     .textCase(.uppercase)
-                                    .tracking(1.0)
+                                    .tracking(usesTabletDashboard ? 2.4 : 1.0)
                                     .foregroundStyle(HBPalette.textMuted)
 
                                 HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -4544,7 +4731,7 @@ struct DashboardView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(10)
-                            .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+                            .background(dashboardInset(cornerRadius: 14))
                         }
                     } else {
                         Text("Indoor · No sensor")
@@ -4625,13 +4812,13 @@ struct DashboardView: View {
     private func weatherMetricTile(title: String, value: String, detail: String, accent: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(HBTypography.body(.caption, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                 .textCase(.uppercase)
-                .tracking(1.0)
+                .tracking(usesTabletDashboard ? 2.4 : 1.0)
                 .foregroundStyle(HBPalette.textMuted)
 
             Text(value)
-                .font(.system(.title2, design: .rounded, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 20, weight: .bold) : .system(.title2, design: .rounded, weight: .bold))
                 .foregroundStyle(HBPalette.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
@@ -4647,7 +4834,7 @@ struct DashboardView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(HBDeviceSurface(cornerRadius: 16, inset: true))
+        .background(dashboardInset(cornerRadius: 16))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(accent.opacity(0.2), lineWidth: 1)
@@ -4658,9 +4845,9 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
                 Text("Sun Cycle")
-                    .font(HBTypography.body(.caption, weight: .bold))
+                    .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                     .textCase(.uppercase)
-                    .tracking(1.0)
+                    .tracking(usesTabletDashboard ? 2.4 : 1.0)
                     .foregroundStyle(HBPalette.textMuted)
 
                 Spacer(minLength: 8)
@@ -4684,7 +4871,7 @@ struct DashboardView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(HBDeviceSurface(cornerRadius: 16, inset: true))
+        .background(dashboardInset(cornerRadius: 16))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(accent.opacity(0.2), lineWidth: 1)
@@ -4718,9 +4905,9 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top) {
                 Text(title)
-                    .font(HBTypography.body(.caption, weight: .bold))
+                    .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                     .textCase(.uppercase)
-                    .tracking(1.0)
+                    .tracking(usesTabletDashboard ? 2.4 : 1.0)
                     .foregroundStyle(HBPalette.textMuted)
 
                 Spacer(minLength: 8)
@@ -4731,7 +4918,7 @@ struct DashboardView: View {
             }
 
             Text(value)
-                .font(.system(.title2, design: .rounded, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 20, weight: .bold) : .system(.title2, design: .rounded, weight: .bold))
                 .foregroundStyle(HBPalette.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
@@ -4745,7 +4932,7 @@ struct DashboardView: View {
         .padding(12)
         .background(
             ZStack {
-                HBDeviceSurface(cornerRadius: 16, inset: true)
+                dashboardInset(cornerRadius: 16)
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(backgroundTint.opacity(backgroundOpacity))
             }
@@ -4769,7 +4956,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .top, spacing: 4) {
                 Text(title)
-                    .font(HBTypography.body(.caption, weight: .bold))
+                    .font(usesTabletDashboard ? HBTypography.display(size: 10, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                     .textCase(.uppercase)
                     .tracking(1.4)
                     .foregroundStyle(HBPalette.textMuted)
@@ -4786,7 +4973,7 @@ struct DashboardView: View {
             }
 
             Text(value)
-                .font(.system(.headline, design: .rounded, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 18, weight: .bold) : .system(.headline, design: .rounded, weight: .bold))
                 .foregroundStyle(HBPalette.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
@@ -4805,7 +4992,7 @@ struct DashboardView: View {
         .padding(10)
         .background(
             ZStack {
-                HBDeviceSurface(cornerRadius: 14, inset: true)
+                dashboardInset(cornerRadius: 14)
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(backgroundTint.opacity(backgroundOpacity))
             }
@@ -4819,7 +5006,7 @@ struct DashboardView: View {
     private func weatherCompactSunCycleTile(sunrise: String?, sunset: String?, accent: Color) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("Sun")
-                .font(HBTypography.body(.caption, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 10, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                 .textCase(.uppercase)
                 .tracking(1.4)
                 .foregroundStyle(HBPalette.textMuted)
@@ -4855,7 +5042,7 @@ struct DashboardView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
         .padding(10)
-        .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+        .background(dashboardInset(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(accent.opacity(0.2), lineWidth: 1)
@@ -4879,7 +5066,7 @@ struct DashboardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+        .background(dashboardInset(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(HBPalette.panelStroke.opacity(0.55), lineWidth: 1)
@@ -4958,7 +5145,7 @@ struct DashboardView: View {
                 )
             )
             .frame(width: frameSize, height: frameSize)
-            .background(HBDeviceSurface(cornerRadius: compact ? 16 : 18, inset: true))
+            .background(dashboardInset(cornerRadius: compact ? 16 : 18))
     }
 
     private func weatherOutdoorClimateRow(
@@ -5062,7 +5249,7 @@ struct DashboardView: View {
         .padding(.vertical, compact ? 6 : 7)
         .background(
             ZStack {
-                HBDeviceSurface(cornerRadius: compact ? 13 : 15, inset: true)
+                dashboardInset(cornerRadius: compact ? 13 : 15)
                 RoundedRectangle(cornerRadius: compact ? 13 : 15, style: .continuous)
                     .fill(tone.opacity(snapshot?.usAqi == nil ? 0 : 0.12))
             }
@@ -5079,7 +5266,7 @@ struct DashboardView: View {
 
         return VStack(alignment: .trailing, spacing: 2) {
             Text("UV")
-                .font(HBTypography.body(.caption, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                 .textCase(.uppercase)
                 .tracking(1.8)
                 .foregroundStyle(HBPalette.textMuted)
@@ -5094,7 +5281,7 @@ struct DashboardView: View {
         .padding(.vertical, compact ? 8 : 10)
         .background(
             ZStack {
-                HBDeviceSurface(cornerRadius: compact ? 14 : 16, inset: true)
+                dashboardInset(cornerRadius: compact ? 14 : 16)
                 RoundedRectangle(cornerRadius: compact ? 14 : 16, style: .continuous)
                     .fill(tone.opacity(value == nil ? 0 : 0.12))
             }
@@ -5111,7 +5298,7 @@ struct DashboardView: View {
 
         return VStack(alignment: .trailing, spacing: 2) {
             Text("AQI")
-                .font(HBTypography.body(.caption, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                 .textCase(.uppercase)
                 .tracking(1.8)
                 .foregroundStyle(HBPalette.textMuted)
@@ -5126,7 +5313,7 @@ struct DashboardView: View {
         .padding(.vertical, compact ? 8 : 10)
         .background(
             ZStack {
-                HBDeviceSurface(cornerRadius: compact ? 14 : 16, inset: true)
+                dashboardInset(cornerRadius: compact ? 14 : 16)
                 RoundedRectangle(cornerRadius: compact ? 14 : 16, style: .continuous)
                     .fill(tone.opacity(value == nil ? 0 : 0.12))
             }
@@ -5409,7 +5596,7 @@ struct DashboardView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+                    .background(dashboardInset(cornerRadius: 14))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .stroke(HBPalette.panelStroke.opacity(0.6), lineWidth: 1)
@@ -5658,13 +5845,13 @@ struct DashboardView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(HBDeviceSurface(cornerRadius: 18, inset: true))
+        .background(dashboardInset(cornerRadius: 18))
     }
 
     private func weatherInfoSectionTitle(title: String, summary: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(HBTypography.body(.caption, weight: .bold))
+                .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                 .textCase(.uppercase)
                 .tracking(2.2)
                 .foregroundStyle(HBPalette.textMuted)
@@ -5689,7 +5876,7 @@ struct DashboardView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+        .background(dashboardInset(cornerRadius: 14))
     }
 
     private func weatherInfoValueRow(label: String, value: String, color: Color) -> some View {
@@ -5707,16 +5894,16 @@ struct DashboardView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(HBDeviceSurface(cornerRadius: 14, inset: true))
+        .background(dashboardInset(cornerRadius: 14))
     }
 
     private func weatherDetailRow(title: String, value: String, systemImage: String, iconColor: Color) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(HBTypography.body(.caption, weight: .bold))
+                    .font(usesTabletDashboard ? HBTypography.display(size: 11, weight: .bold) : HBTypography.body(.caption, weight: .bold))
                     .textCase(.uppercase)
-                    .tracking(1.0)
+                    .tracking(usesTabletDashboard ? 2.4 : 1.0)
                     .foregroundStyle(HBPalette.textMuted)
                 Text(value)
                     .font(HBTypography.body(size: 16, weight: .semibold))
@@ -5730,7 +5917,7 @@ struct DashboardView: View {
                 .foregroundStyle(iconColor)
         }
         .padding(12)
-        .background(HBDeviceSurface(cornerRadius: 16, inset: true))
+        .background(dashboardInset(cornerRadius: 16))
     }
 
     private func weatherIconName(icon: String, isDay: Bool) -> String {
@@ -7192,7 +7379,7 @@ struct DashboardView: View {
                     isMonitored: true,
                     isBypassed: false,
                     monitorState: "Monitored",
-                    batteryLevel: 76,
+                    batteryLevel: Self.previewDashboardFocus() == "tablet-dashboard" ? 100 : 76,
                     batteryState: "ok",
                     lastSeen: "Just now",
                     requiresAttention: false
@@ -7223,7 +7410,7 @@ struct DashboardView: View {
                     localDeviceId: nil,
                     smartThingsDeviceId: nil,
                     source: "homebrain-zigbee",
-                    name: "Garage Entry Contact",
+                    name: Self.previewDashboardFocus() == "tablet-dashboard" ? "Garage Entry Side Door Contact Sensor" : "Garage Entry Contact",
                     room: "Garage",
                     sensorType: "doorWindow",
                     sensorTypeLabel: "Door / Window",
@@ -7240,6 +7427,19 @@ struct DashboardView: View {
                     requiresAttention: true
                 )
             ]
+            if Self.previewDashboardFocus() == "tablet-dashboard" {
+                securitySmartThingsPlatformEnabled = false
+                for (index, name) in ["Back Door", "Garage Entry", "Siren"].enumerated() {
+                    let id = "preview-extra-\(index)"
+                    securitySensors.append(DashboardSecuritySensorItem(
+                        id: id, localDeviceId: id, name: name, sensorType: "doorWindow",
+                        sensorTypeLabel: "Door / Window", stateLabel: "Closed", isActive: false,
+                        isAvailable: true, isOnline: true, isMonitored: true, isBypassed: false,
+                        monitorState: "Monitored", batteryLevel: 98 + index, batteryState: "ok",
+                        lastSeen: "Just now", requiresAttention: false
+                    ))
+                }
+            }
             securityVisibleSensorIDs = Self.previewSecuritySensorSelection() == "empty" ? [] : nil
             securityDoorLocks = [
                 DashboardSecurityDoorLockItem(
@@ -7379,6 +7579,12 @@ struct DashboardView: View {
                 type: .devices, title: "Theater Lighting", size: focus == "lighting-small" ? .small : .full,
                 settings: DashboardWidgetSettings(deviceIds: UIPreviewData.theaterDevices.map(\.id))
             )]
+        case "tablet-dashboard":
+            view.widgets = [
+                DashboardSupport.makeWidget(type: .security, title: "Security Center", size: .medium),
+                DashboardSupport.makeWidget(type: .weather, title: "Climate", size: .medium,
+                                            settings: DashboardWidgetSettings(weatherLocationMode: .auto))
+            ]
         case "visual-pilot":
             view.widgets = [
                 DashboardSupport.makeWidget(type: .hero, title: "Welcome Home", size: .full),
@@ -8984,5 +9190,74 @@ struct DashboardView: View {
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()
         #endif
+    }
+}
+
+private extension DashboardView {
+    var ambientReadings: AmbientReadings {
+        guard UIDevice.current.userInterfaceIdiom == .pad, ambientScene != .off else { return .init() }
+        let weather = visibleWeatherWidgets.compactMap { weatherByWidgetID[$0.id] }.first ?? ambientWeather
+        var readings = AmbientReadings()
+        readings.inside = weather?.indoorAir?.temperatureF
+        readings.outside = weather?.displayTemperatureF
+        readings.condition = weather?.condition ?? ""
+        readings.day = weather?.code == nil && !previewMode ? nil : weather?.isDay
+        readings.weatherCode = weather?.code
+        readings.rainRate = weather?.liveRainRateInPerHr ?? 0
+        if readings.rainRate == 0, let inches = weather?.tempest?.rainLastMinuteIn, inches > 0 { readings.rainRate = inches * 60 }
+        readings.wind = weather?.displayWindMph ?? 0
+        readings.bearing = weather?.tempest?.windDirectionDeg ?? 270
+        readings.sunrise = JSON.date(from: weather?.sunrise)
+        readings.sunset = JSON.date(from: weather?.sunset)
+        let candidates = devices.compactMap { item -> [String: Any]? in
+            guard item.isOnline, let station = item.properties["tempest"] as? [String: Any],
+                  let timestamp = JSON.date(from: station["lastObservationAt"]),
+                  abs(timestamp.timeIntervalSinceNow) < 600 else { return nil }
+            if let id = weather?.tempest?.stationID, dashboardOptionalInt(station["stationId"]) != id { return nil }
+            return station
+        }
+        if candidates.count == 1, let station = candidates.first {
+            let display = JSON.object(station["display"])
+            let raw = JSON.object(station["metrics"])
+            readings.stationType = dashboardOptionalInt(raw["precip_type"])
+            readings.outside = dashboardOptionalDouble(display["temperatureF"]) ?? readings.outside
+            // Rapid wind events can clear the computed rate. Preserve very light
+            // rain that would otherwise round to zero in the display fields.
+            if let millimeters = dashboardOptionalDouble(raw["rain_mm_last_minute"]) {
+                readings.rainRate = max(0, millimeters) * 60 / 25.4
+            } else if let rate = dashboardOptionalDouble(display["rainRateInPerHr"]) {
+                readings.rainRate = rate
+            }
+            readings.wind = dashboardOptionalDouble(display["windRapidMph"]) ?? dashboardOptionalDouble(display["windAvgMph"]) ?? readings.wind
+            readings.bearing = dashboardOptionalDouble(display["windDirectionDeg"]) ?? readings.bearing
+            readings.strike = (dashboardOptionalInt(raw["lightning_count"]) ?? 0) > 0
+        }
+        if readings.stationType == 2 { readings.condition = "Hail" }
+        else if readings.stationType == 3 { readings.condition = "Rain and Hail" }
+        else if (readings.rainRate > 0 || readings.stationType == 1) && !readings.condition.lowercased().contains("snow") && !readings.condition.lowercased().contains("storm") {
+            readings.condition = "Rain"
+        }
+        #if DEBUG
+        if previewMode, let demo = UserDefaults.standard.string(forKey: "ambient.weatherDemo") {
+            readings.condition = demo
+            readings.rainRate = 0
+            readings.day = !demo.contains("Night")
+            readings.sunrise = nil
+            readings.sunset = nil
+        }
+        #endif
+        for device in devices where device.isOnline {
+            if device.type == "light" {
+                readings.lights = (readings.lights ?? 0) + (device.status ? 1 : 0)
+                if device.status { readings.lit.insert(device.room) }
+            }
+            if device.effectiveMotionActive == true { readings.motion.insert(device.room) }
+            if device.type == "thermostat", readings.inside == nil { readings.inside = device.temperature }
+        }
+        for sensor in securitySensors where sensor.isOnline && sensor.isAvailable && sensor.sensorType == "motion" && sensor.isActive {
+            readings.motion.insert(sensor.room ?? sensor.name)
+        }
+        readings.rooms = Array((readings.motion.sorted() + readings.lit.subtracting(readings.motion).sorted()).prefix(6))
+        return readings
     }
 }

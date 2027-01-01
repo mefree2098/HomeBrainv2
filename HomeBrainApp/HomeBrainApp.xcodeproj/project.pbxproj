@@ -388,7 +388,7 @@
 				INFOPLIST_FILE = "HomeBrainApp-Info.plist";
                 INFOPLIST_KEY_CFBundleDisplayName = HomeBrain;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "HomeBrain uses the camera only when a hub administrator chooses Add Z-Wave Device and scans a device QR code, for example to securely pair a lock or sensor.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "HomeBrain uses the front camera on iPad to detect when someone approaches the dashboard. Images are processed on this device without saving or sending them. Administrators can also scan Z-Wave pairing codes.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "HomeBrain uses your local network to connect to the HomeBrain hub address you enter, for example homebrain.local, and to display and control devices on that hub.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "HomeBrain uses your approximate location only when you choose Use Device Location, for example to show the local forecast on your Weather dashboard.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "HomeBrain uses the microphone only when you enable Voice Commands, for example when you say \U201cturn on the patio lights.\U201d";
@@ -429,7 +429,7 @@
 				INFOPLIST_FILE = "HomeBrainApp-Info.plist";
                 INFOPLIST_KEY_CFBundleDisplayName = HomeBrain;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "HomeBrain uses the camera only when a hub administrator chooses Add Z-Wave Device and scans a device QR code, for example to securely pair a lock or sensor.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "HomeBrain uses the front camera on iPad to detect when someone approaches the dashboard. Images are processed on this device without saving or sending them. Administrators can also scan Z-Wave pairing codes.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "HomeBrain uses your local network to connect to the HomeBrain hub address you enter, for example homebrain.local, and to display and control devices on that hub.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "HomeBrain uses your approximate location only when you choose Use Device Location, for example to show the local forecast on your Weather dashboard.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "HomeBrain uses the microphone only when you enable Voice Commands, for example when you say \U201cturn on the patio lights.\U201d";
