@@ -17,7 +17,7 @@ function deriveUsAqiFromPm25(pm25) {
     { cLow: 35.5, cHigh: 55.4, iLow: 101, iHigh: 150 },
     { cLow: 55.5, cHigh: 125.4, iLow: 151, iHigh: 200 },
     { cLow: 125.5, cHigh: 225.4, iLow: 201, iHigh: 300 },
-    { cLow: 225.5, cHigh: 500.4, iLow: 301, iHigh: 500 }
+    { cLow: 225.5, cHigh: 325.4, iLow: 301, iHigh: 500 }
   ];
 
   const bucket = breakpoints.find((entry) => concentration >= entry.cLow && concentration <= entry.cHigh);
