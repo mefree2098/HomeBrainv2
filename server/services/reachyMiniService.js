@@ -147,6 +147,7 @@ const SAFE_SETTING_KEYS = new Set([
   'identityEnabled',
   'speechDirectionEnabled',
   'faceTrackingDefault',
+  'personality',
   'idleMotionEnabled',
   'defaultEmotion',
   'speakerVolume',
@@ -582,6 +583,13 @@ function normalizeSafeSettings(input = {}, options = {}) {
 
   for (const [key, value] of Object.entries(input)) {
     switch (key) {
+      case 'personality':
+        try {
+          output.personality = require('./reachyPersonality').normalize(value);
+        } catch (error) {
+          throw createServiceError(error.message);
+        }
+        break;
       case 'wakeWordEnabled':
       case 'microphoneEnabled':
       case 'cameraEnabled':
@@ -2509,7 +2517,8 @@ class ReachyMiniService {
     }
     const reachy = getReachySettings(device);
     const commandSafeSettings = normalized.command === 'stop'
-      ? { ...safeSettings, idleMotionEnabled: false }
+      ? { ...safeSettings, idleMotionEnabled: false,
+          ...(safeSettings.personality ? { personality: { ...safeSettings.personality, greetings: false } } : {}) }
       : safeSettings;
     device.lastInteraction = issuedAt;
     device.settings.reachy = {

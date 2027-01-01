@@ -99,6 +99,8 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/useToast"
 import { cn } from "@/lib/utils"
+import { defaultPersonality } from "@/api/reachyMini"
+import { ReachyPersonalityCard } from "@/components/ReachyPersonalityCard"
 import { ReachyHouseholdCard } from "@/components/ReachyHouseholdCard"
 import { ReachyConversationSettingsCard } from "@/components/ReachyConversationSettingsCard"
 import { ReachyLiveLogs } from "@/components/ReachyLiveLogs"
@@ -164,6 +166,7 @@ const DEFAULT_SETTINGS: Required<Pick<
   | "snapshotEnabled"
   | "speechDirectionEnabled"
   | "faceTrackingDefault"
+  | "personality"
   | "idleMotionEnabled"
   | "allowHighRiskVoiceActions"
   | "speakerVolume"
@@ -176,6 +179,7 @@ const DEFAULT_SETTINGS: Required<Pick<
   snapshotEnabled: false,
   speechDirectionEnabled: false,
   faceTrackingDefault: false,
+  personality: defaultPersonality,
   idleMotionEnabled: false,
   allowHighRiskVoiceActions: false,
   speakerVolume: 65,
@@ -236,6 +240,7 @@ function settingsForDevice(device: ReachyMiniDevice | null): typeof DEFAULT_SETT
     snapshotEnabled: Boolean(settings.snapshotEnabled ?? DEFAULT_SETTINGS.snapshotEnabled),
     speechDirectionEnabled: Boolean(settings.speechDirectionEnabled ?? DEFAULT_SETTINGS.speechDirectionEnabled),
     faceTrackingDefault: Boolean(settings.faceTrackingDefault ?? DEFAULT_SETTINGS.faceTrackingDefault),
+    personality: settings.personality ?? defaultPersonality,
     idleMotionEnabled: Boolean(settings.idleMotionEnabled ?? DEFAULT_SETTINGS.idleMotionEnabled),
     // Direct security actions still use the existing deny-by-default voice policy.
     allowHighRiskVoiceActions: false,
@@ -1803,6 +1808,7 @@ export default function ReachyMini() {
 
             <div className="min-w-0 space-y-6">
               <ReachyHouseholdCard
+                supportedWakeWords={selectedDevice.supportedWakeWords}
                 key={`household-${actualSelectedId}`}
                 deviceId={actualSelectedId}
                 enabled={selectedDevice.settings?.identityEnabled === true}
@@ -1958,6 +1964,16 @@ export default function ReachyMini() {
               </Card>
             </div>
           </div>
+
+          <ReachyPersonalityCard
+            value={draftSettings.personality}
+            onChange={personality => setDraftSettings(current => ({ ...current, personality }))}
+            motion={draftSettings.idleMotionEnabled}
+            ready={Boolean(draftSettings.cameraEnabled && draftSettings.presenceDetectionEnabled
+              && draftSettings.microphoneEnabled && draftSettings.wakeWordEnabled && selectedDevice.settings?.identityEnabled)}
+            saving={settingsSaving || robotControlsBlocked}
+            save={handleSaveSettings}
+          />
 
           <ReachyConversationSettingsCard
             key={actualSelectedId}

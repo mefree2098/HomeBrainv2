@@ -292,3 +292,22 @@ clear space before unattended use.
 - **Update falls back:** inspect HomeBrain update status and the owner-only
   `~/.local/share/homebrain-reachy/release-state.json`; do not edit immutable release files.
   Dependency fingerprint changes require a stopped/manual reinstall.
+
+## Personality and arrival greetings (0.1.28)
+
+In HomeBrain, open Reachy Mini and enable Personality & behavior. Save Reachy settings.
+The eight traits guide the local model alongside the existing instructions for each wake phrase.
+Expressive idle motion must also be on for head and antenna animation. Short idle movements yield
+to conversation, manual motion and stop. Quiet hours suppress idle movements and greetings.
+Use a time zone like America/Denver or leave it empty for the robot clock. Equal hours disable quiet time.
+
+The hub keeps only a temporary mood and timestamp per robot, enrollment and voice in memory.
+Try “great job”, “act natural” or “who’s the best robot?” after a wake phrase.
+
+Automatic greetings require the conversation app, an active voice, microphone, wake detection,
+household recognition, camera and presence detection. Enable Greet familiar faces and choose a
+default for each person in Household profiles. A new presence can send a single face embedding
+and pose to the paired hub over HTTPS. No frame is uploaded by this feature. A strict single-face
+match with a current assignment can receive a short greeting. A continuous presence does not
+retrigger it. The per-person cooldown resets when the hub restarts. The greeting does not start
+a listening session or authorize any actions. An explicit wake always selects the spoken persona.

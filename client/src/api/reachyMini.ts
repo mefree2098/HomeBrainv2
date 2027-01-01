@@ -45,7 +45,15 @@ export interface ReachyMiniRuntimeState {
   privacyFault?: string | null
 }
 
+export const defaultPersonality = {
+  enabled: false, timezone: "", idle: true, expressive: true, continuity: true, eggs: true, greetings: false,
+  curiosity: 65, playfulness: 60, talkativeness: 35, humor: 60, sarcasm: 10,
+  energy: 55, expressiveness: 65, proactivity: 40,
+  idleSeconds: 120, moodMinutes: 10, quietStart: 22, quietEnd: 7, cooldownMinutes: 60
+}
+
 export interface ReachyMiniSettings {
+  personality?: typeof defaultPersonality
   wakeWordEnabled?: boolean
   microphoneEnabled?: boolean
   cameraEnabled?: boolean
@@ -744,7 +752,16 @@ export interface ReachyIdentityPermissions {
   doorActions: ReachyDoorAction[]
 }
 
+export async function saveGreetingPersonality(id: string, personId: string, personality: string) {
+  await api.request({
+    method: "PATCH",
+    url: `${householdPath(id)}/people/${encodeURIComponent(personId)}/personality`,
+    data: { personality }
+  })
+}
+
 export interface ReachyIdentity extends ReachyIdentityPermissions {
+  personality?: string
   id: string
   name: string
   memoryEnabled: boolean

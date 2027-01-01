@@ -24,6 +24,7 @@ const weatherService = require('./weatherService');
 const embodiment = require('./reachyEmbodiment');
 const homeData = require('./reachyHomeData');
 const reachyHousehold = require('./reachyHouseholdService');
+const personality = require('./reachyPersonality');
 const latestAnswers = new Map();
 const lightSelections = new Map();
 const LIGHT_SELECTION_MS = 40_000;
@@ -499,8 +500,14 @@ async function invoke(device, input, options = {}) {
   let targetCount;
   if (operation === 'ask') {
     const wakeWord = wakeWordFor(device, options.wakeWord, { requireListening: true });
-    const settings = settingsFor(device, wakeWord);
     const household = device.settings?.reachy?.safeSettings?.identityEnabled === true;
+    const connected = options.authorizeIdentity || (() => false);
+    const person = household && wakeWord
+      ? await reachyHousehold.recognize(device, options.evidence, connected)
+      : null;
+    const behavior = wakeWord && personality.begin(device.settings.reachy.safeSettings?.personality,
+      JSON.stringify([id(device), person?._id, person?.enrollmentId, wakeWord]), input.question);
+    const settings = settingsFor(device, wakeWord);
     if (household) latestAnswers.delete(id(device));
     const previous = latestAnswers.get(id(device));
     const modelScope = [settings.address, settings.model, settings.systemPrompt].join('\0');
@@ -510,10 +517,6 @@ async function invoke(device, input, options = {}) {
     const motion = !camera && wakeWord && options.authorizeMotion
       ? embodiment.requestedMotion(input.question, wakeWord) : null;
     const robot = reachyMiniService.sanitizeRobot(device);
-    const connected = options.authorizeIdentity || (() => false);
-    const person = household && wakeWord
-      ? await reachyHousehold.recognize(device, options.evidence, connected)
-      : null;
     const notes = person && !camera && !motion ? await reachyHousehold.recall(person) : [];
     const personalContext = person
       ? 'The current speaker is ' + JSON.stringify(person.name) + '. Address this person by name when it feels natural. '
@@ -533,12 +536,15 @@ async function invoke(device, input, options = {}) {
       ? embodiment.expressionTool(id(device), robot, options.authorizeMotion) : null;
     const bodyPrompt = [embodiment.buildBodyPrompt(robot, {
       wakeWord, movement: Boolean(motion && !motion.preset), expression: Boolean(expression)
-    }), personalContext, lightContext].filter(Boolean).join('\n\n');
+    }), personalContext, lightContext, behavior?.prompt].filter(Boolean).join('\n\n');
     const quick = spokenControl || options.quickControl;
     const runControl = (input, expectedTarget) => runVoiceControl(
       device, input, () => connected() && !options.signal?.aborted, selectionKey, expectedTarget
     );
-    if (camera) {
+    if (behavior?.answer) {
+      answerMode = 'personality';
+      output = { modelConfigured: true, answer: behavior.answer };
+    } else if (camera) {
       answerMode = 'camera';
       output = await describeCameraView(device, input.question, settings, bodyPrompt, options.signal);
     } else if (motion) {
@@ -594,6 +600,7 @@ async function invoke(device, input, options = {}) {
     if (person && (!connected() || !await reachyHousehold.memoryIsCurrent(person))) {
       return { modelConfigured: true, answer: 'That personal conversation changed. Please ask me again.' };
     }
+    if (behavior && output.modelConfigured && !options.signal?.aborted) output.expression = behavior.finish(output.answer);
     if (!household && output.modelConfigured && !options.signal?.aborted) {
       if (latestAnswers.size >= 64) latestAnswers.delete(latestAnswers.keys().next().value);
       latestAnswers.set(id(device), {

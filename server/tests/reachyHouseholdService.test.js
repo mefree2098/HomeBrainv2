@@ -37,7 +37,7 @@ function fixtures() {
       const row = rows.find(record => matches(record, filter));
       if (!row) return null;
       Object.assign(row, update.$set);
-      row.permissionEpoch += update.$inc.permissionEpoch;
+      if (update.$inc) row.permissionEpoch += update.$inc.permissionEpoch;
       return row;
     }),
     updateOne: async (filter, update) => {
@@ -346,4 +346,32 @@ test('only direct supported door and purge requests are routed, and secrets are 
   assert.equal(commandFor('Forget everything you know about me').kind, 'purge');
   assert.equal(memoryNote('Remember that my password is secret'), null);
   assert.equal(memoryNote('Please remember I prefer concise replies.'), 'I prefer concise replies');
+});
+
+test('arrival uses only an enrolled face and assigned voice, without changing permissions', async () => {
+  const { service, device, enroll, advance } = fixtures();
+  const matt = await enroll('Matt', 'admin', 0);
+  const heather = await enroll('Heather', 'member', 1);
+  device.supportedWakeWords = ['Hey Anna', 'Hey Henry'];
+  device.settings.reachy.conversation = { enabled: true };
+  const safe = device.settings.reachy.safeSettings;
+  safe.presenceDetectionEnabled = true;
+  safe.personality = { enabled: true, greetings: true, cooldownMinutes: 10 };
+  const greet = index => service.greeting(device, evidence(index, 0), () => true);
+  assert.equal(await greet(0), null);
+  await assert.rejects(service.setPersonality(device, matt._id, 'hey unknown'), { status: 400 });
+  await service.setPersonality(device, matt._id, 'hey anna');
+  await service.setPersonality(device, heather._id, 'hey henry');
+  assert.equal(matt.permissionEpoch, 0);
+  assert.equal((await greet(0)).wakeWord, 'Hey Anna');
+  assert.equal((await greet(1)).wakeWord, 'Hey Henry');
+  assert.equal(await greet(0), null);
+  assert.equal(await greet(2), null);
+  advance(610000);
+  safe.cameraEnabled = false;
+  assert.equal(await greet(0), null);
+  safe.cameraEnabled = true;
+  assert.equal((await greet(0)).wakeWord, 'Hey Anna');
+  device.supportedWakeWords = ['Hey Anna'];
+  assert.equal(await greet(1), null);
 });
