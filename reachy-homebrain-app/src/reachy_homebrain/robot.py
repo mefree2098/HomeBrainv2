@@ -19,6 +19,10 @@ from .perception import PerceptionError, TrackingCoordinator
 from .protocol import IdempotencyCache, ProtocolError, RobotCommand, utc_timestamp
 from .sdk_compat import create_head_pose
 
+# Reachy Mini's INIT_ANTENNAS_JOINT_POSITIONS avoids servo chatter at vertical.
+# The SDK orders joints right, left. Semantic presets below use left, right.
+REST_ANTENNAS_DEG = (-10.0, 10.0)
+
 
 class RobotCommandError(RuntimeError):
     """A semantic command is unsupported or unsafe."""
@@ -675,6 +679,8 @@ class RobotController:
                 # Revoke any prior idle animator before yielding to a wake or speech gesture.
                 self._motion_revision += 1
                 token = (self._cancel_epoch, self._motion_revision)
+                # Never adopt a vibrating vertical joint as the new baseline after an update.
+                pose = np.where(np.abs(pose) < math.radians(5), np.deg2rad(REST_ANTENNAS_DEG), pose)
                 return token, np.clip(pose, -math.pi / 2, math.pi / 2)
         except (AttributeError, AssertionError, OSError, RuntimeError, TypeError, ValueError):
             return None
@@ -849,7 +855,7 @@ class RobotController:
         duration = self._duration(parameters, 1.0)
         self.motion.goto(
             head=_head_pose(),
-            antennas=np.array([0.0, 0.0], dtype=np.float64),
+            antennas=np.deg2rad(REST_ANTENNAS_DEG),
             body_yaw=0.0,
             duration=duration,
             token=self._current_motion_token(),
@@ -919,7 +925,7 @@ class RobotController:
         duration = self._duration(parameters, 0.5)
         position = parameters.get("position")
         presets = {
-            "neutral": (0.0, 0.0),
+            "neutral": REST_ANTENNAS_DEG[::-1],
             "up": (55.0, 55.0),
             "down": (-40.0, -40.0),
             "happy": (35.0, -35.0),
@@ -1018,14 +1024,16 @@ class RobotController:
         if self.motion is None:
             raise RobotCommandError("cancellable movement is unavailable")
         # Small deterministic gestures avoid downloading or executing arbitrary move assets.
+        rest = REST_ANTENNAS_DEG[::-1]
+        finish = (0, 0, 0, *rest)
         sequence: dict[str, list[tuple[float, float, float, float, float]]] = {
-            "nod": [(0, -16, 0, 0, 0), (0, 14, 0, 0, 0), (0, 0, 0, 0, 0)],
-            "yes": [(0, -16, 0, 0, 0), (0, 14, 0, 0, 0), (0, 0, 0, 0, 0)],
-            "shake_head": [(0, 0, -24, 0, 0), (0, 0, 24, 0, 0), (0, 0, 0, 0, 0)],
-            "no": [(0, 0, -24, 0, 0), (0, 0, 24, 0, 0), (0, 0, 0, 0, 0)],
-            "greet": [(0, -6, -12, 50, -10), (0, -6, 12, -10, 50), (0, 0, 0, 0, 0)],
-            "celebrate": [(-8, -8, 0, 55, -55), (8, -8, 0, -55, 55), (0, 0, 0, 0, 0)],
-            "dance": [(-10, -4, -18, 45, -30), (10, -4, 18, -30, 45), (0, 0, 0, 0, 0)],
+            "nod": [(0, -16, 0, *rest), (0, 14, 0, *rest), finish],
+            "yes": [(0, -16, 0, *rest), (0, 14, 0, *rest), finish],
+            "shake_head": [(0, 0, -24, *rest), (0, 0, 24, *rest), finish],
+            "no": [(0, 0, -24, *rest), (0, 0, 24, *rest), finish],
+            "greet": [(0, -6, -12, 50, -10), (0, -6, 12, -10, 50), finish],
+            "celebrate": [(-8, -8, 0, 55, -55), (8, -8, 0, -55, 55), finish],
+            "dance": [(-10, -4, -18, 45, -30), (10, -4, 18, -30, 45), finish],
         }
         steps = sequence[name]
         step_duration = max(0.1, total / len(steps))

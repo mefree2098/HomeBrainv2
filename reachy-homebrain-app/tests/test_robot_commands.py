@@ -319,3 +319,27 @@ def test_motor_fault_inhibits_autonomy_and_cancels_without_replaying_pose(contro
     unexpected = {"restore_head", "goto_sleep", "enable_motors", "goto_target"}
     assert not any(name in unexpected for name, _ in robot.calls)
     assert controller.execute_message(command("stop", "stop"))["success"]
+
+
+@pytest.mark.parametrize(("action", "parameters"), [
+    ("neutral", {}),
+    ("set_antennas", {"position": "neutral"}),
+    ("play_emotion", {"emotion": "neutral"}),
+    *(("play_move", {"move": name}) for name in sorted(RobotController.MOVES)),
+])
+def test_neutral_and_move_endpoints_use_sdk_offset(controller, robot, action, parameters):
+    assert controller.execute_message(command("antenna-offset", action, parameters))["success"]
+    targets = [value["antennas"] for name, value in robot.calls if name == "goto_target"]
+    assert np.rad2deg(targets[-1]).tolist() == pytest.approx([-10.0, 10.0], abs=0.01)
+    assert all(np.all(np.abs(angles) > 0) for angles in targets)
+
+
+def test_idle_ignores_near_vertical_jitter_but_preserves_other_joint(controller, robot):
+    backend = SimpleNamespace(motor_control_mode="enabled", ready=True)
+    robot.client.get_status = lambda *, wait: SimpleNamespace(backend_status=backend)
+    controller.idle_motion_enabled = True
+    for right in (-0.4, 0, 0.3):
+        robot.get_present_antenna_joint_positions = lambda value=right: np.deg2rad([value, 17.0])
+        token, rest = controller.begin_conversation_motion()
+        assert np.rad2deg(rest).tolist() == pytest.approx([-10, 17])
+        controller.end_conversation_motion(token)
