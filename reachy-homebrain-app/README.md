@@ -39,7 +39,7 @@ After confirming the name, Reachy checks the full command locally at the end of
 speech, so a missing final transcript doesn't prevent sleep.
 Use the full phrase even just after a reply to enable this local check.
 Reachy plays its native sleep animation, snores for two seconds, and pauses face
-tracking, idle movement, and conversation. After the snore, say **“Hey Anna”**
+tracking, idle movement, and conversation. Outside quiet hours, after the snore, say **“Hey Anna”**
 or **“Hey Henry”** and pause. Reachy wakes when the trained detector and local
 speech recognizer agree on the same complete greeting. Wait for the robot
 to respond before giving a request.
@@ -49,6 +49,11 @@ If the short greeting is missed, say **“Hey Anna, wake up”** or
 command even if the trained detector missed the name. You can pause for up to
 four seconds between the greeting and “wake up.” Saying “wake up” by itself
 doesn't select a voice. Sleep checks stay on the robot.
+
+During Personality quiet hours, say **“Hey Anna, wake up”** or **“Hey Henry, wake up”**
+to wake a sleeping robot. Both local detectors must agree on the name. Once awake,
+use the name for each new request, including follow-ups. The manual Wake button still works.
+
 If the app restarts while Reachy is in the sleep pose with its motors disabled,
 it resumes listening locally without repeating the animation or snore.
 

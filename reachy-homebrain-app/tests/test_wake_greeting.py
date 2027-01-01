@@ -377,3 +377,39 @@ async def test_idle_trajectory_and_confirmed_wake_preemption(client, monkeypatch
     if completed:
         np.testing.assert_allclose(frames[-1], frames[0])
         np.testing.assert_allclose(np.rad2deg(frames[20] - frames[0]), [1.95, 9.1])
+
+
+@pytest.mark.parametrize("trained", [False, True])
+async def test_quiet_hours_require_trained_wake_even_for_pending_confirmation(client, trained):
+    from reachy_homebrain.conversation.wake import WakeCandidate, WakeCheck
+
+    client.personality = {"enabled": True}
+    client._quiet = Mock(return_value=True)
+    client._start_turn = AsyncMock()
+    client.emit_event = AsyncMock()
+    candidate = WakeCandidate(("Hey Henry",), b"audio", trained)
+    await client._finish_confirmation(WakeCheck("Hey Henry"), candidate)
+    assert client._start_turn.await_count == int(trained)
+    await asyncio.gather(*client._message_tasks)
+    if trained:
+        client.emit_event.assert_awaited_once_with(
+            "voice_session_started", {"component": "awake_listener", "message": "dual_name"},
+        )
+    else:
+        client.emit_event.assert_not_called()
+
+
+async def test_quiet_hours_close_unnamed_follow_up_and_protect_sleep(client):
+    client.personality = {"enabled": True}
+    client._quiet = Mock(return_value=True)
+    client.wake_word = Mock()
+    client.verifier.process_sleep.return_value = None
+    pcm = bytes(640)
+    await client._on_pcm(pcm)
+    client.verifier.process_sleep.assert_called_once_with(pcm, client.wake_word, quiet=True)
+    client.controller.sleeping = False
+    client.handler.playback_until = 0
+    client.follow_up = ("Hey Anna", float("inf"))
+    client.verifier.process.return_value = None
+    await client._on_pcm(pcm)
+    assert client.follow_up is None

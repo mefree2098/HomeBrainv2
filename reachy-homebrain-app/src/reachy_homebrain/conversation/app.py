@@ -383,6 +383,9 @@ class WakeConversationClient(HomeBrainClient):
             return True
         return start <= hour < end if start <= end else hour >= start or hour < end
 
+    def _quiet_voice(self) -> bool:
+        return bool(self.personality.get("enabled")) and self._quiet(self.personality)
+
     def _between_interactions(self, p: dict) -> bool:
         if p is not self.personality or not p.get("enabled") or not self._accept_wake():
             return False
@@ -724,6 +727,14 @@ class WakeConversationClient(HomeBrainClient):
             and self._wake_config_pending is None
         )
 
+    def _report_local_wake(self, component: str, reason: str) -> None:
+        # Only send the verification path, never audio or recognized text.
+        task = asyncio.create_task(self.emit_event("voice_session_started", {
+            "component": component, "message": reason,
+        }), name="reachy-local-wake-event")
+        self._message_tasks.add(task)
+        task.add_done_callback(self._message_task_done)
+
     def _request_voice_motion(self, action: str, phrase: str) -> None:
         message = {"type": "robot_command", "commandId": str(uuid4()), "action": action}
         self._admit_robot_command(message)
@@ -829,7 +840,8 @@ class WakeConversationClient(HomeBrainClient):
                 return
             generation = self._audio_recording_generation
             epoch = self.controller.admit_arrival(stop=False)
-            phrase = await asyncio.to_thread(self.verifier.process_sleep, pcm, self.wake_word)
+            quiet = self._quiet_voice()
+            phrase = await asyncio.to_thread(self.verifier.process_sleep, pcm, self.wake_word, quiet=quiet)
             if (
                 not self.wake_monitor_reported and self.verifier.sleep_listener is not None
                 and np.any(np.frombuffer(pcm, dtype="<i2"))
@@ -837,10 +849,13 @@ class WakeConversationClient(HomeBrainClient):
                 LOGGER.info("Sleep listener is processing non-silent microphone audio locally")
                 self.wake_monitor_reported = True
             if (
-                phrase and self.controller.sleeping and self._accept_wake()
+                phrase and self.controller.sleeping and self._accept_wake() and quiet == self._quiet_voice()
                 and generation == self._audio_recording_generation
                 and epoch == self.controller.admit_arrival(stop=False)
             ):
+                listener = self.verifier.sleep_listener
+                if listener is not None:
+                    self._report_local_wake("sleep_listener", listener.reason)
                 self._request_voice_motion("wake", phrase)
             return
         if not self.wake_monitor_reported and any(pcm):
@@ -857,7 +872,7 @@ class WakeConversationClient(HomeBrainClient):
             or self.handler.playback_pending_frames
         ):
             return
-        if self.follow_up is not None and now > self.follow_up[1]:
+        if self.follow_up is not None and (now > self.follow_up[1] or self._quiet_voice()):
             self.follow_up = None
             self.follow_up_audio.clear()
         if self.follow_up is not None and self._household_allowed():
@@ -889,7 +904,8 @@ class WakeConversationClient(HomeBrainClient):
         elif candidate is not None and self.wake_candidate is None and self._accept_wake():
             if self.follow_up is not None and now <= self.follow_up[1]:
                 self.follow_up_voice = self.follow_up[0]
-            self._confirm_candidate(candidate)
+            if candidate.trained or not self._quiet_voice():
+                self._confirm_candidate(candidate)
 
     def _confirm_candidate(self, candidate: WakeCandidate) -> None:
         self.wake_candidate = candidate
@@ -906,7 +922,12 @@ class WakeConversationClient(HomeBrainClient):
         self.following_audio.clear()
         follow_up = self.follow_up_voice
         self.follow_up_voice = None
+        if self._quiet_voice():
+            if not candidate.trained:
+                return
+            follow_up = None
         if confirmed.phrase is not None:
+            self._report_local_wake("awake_listener", "dual_name" if candidate.trained else "speech_name")
             await self._start_turn(
                 confirmed.phrase, confirmed.trailing + following_pcm,
                 acknowledged=True, greeting=confirmed.greeting,
@@ -1061,7 +1082,7 @@ class WakeConversationClient(HomeBrainClient):
         handler.end_turn()
         self.rearm_at = max(now, handler.playback_until) + ECHO_TAIL_SECONDS
         self._clear_wake_history()
-        if continuing_phrase is not None:
+        if continuing_phrase is not None and not self._quiet_voice():
             window = HOUSEHOLD_FOLLOW_UP_SECONDS if self._household_allowed() else FOLLOW_UP_SECONDS
             self.follow_up = (continuing_phrase, self.rearm_at + window)
         if self.wake_word is not None:
