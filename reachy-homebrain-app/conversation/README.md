@@ -25,3 +25,17 @@ Use **Find on LAN** on the HomeBrain Reachy Mini page to enable managed updates.
 For general questions, enter a local model server IP address and optional port, enter a PIN or API key if that server requires one, and discover its models. Select a model and save the personality prompt. HomeBrain sends general questions and that prompt to the selected server. With an empty model configuration, the HomeBrain personality uses the stock Conversation service for general answers.
 
 For questions such as “What’s the weather today?”, HomeBrain uses the location saved in its general settings. The chosen local model turns the saved forecast into a spoken answer.
+
+### Start the listener on power-up
+
+Wireless Reachy can boot asleep and defer launching its startup app until the first wake.
+Select `homebrain_realtime_conversation` as the Reachy startup app. In HomeBrain,
+enable **Start HomeBrain on power-up** for this robot and save settings. Requires
+companion 0.1.32 or newer and a reachable paired LAN address.
+
+The hub checks at startup and every 30 seconds. When the companion is offline,
+the daemon is healthy and the app slot is empty, it requests the configured voice
+app without evicting another session or waking the motors. It skips active updates,
+faults and any nonempty app status. Disable the setting before maintenance that
+requires leaving the app slot empty. If the hub is unavailable, the robot retains
+its native first-wake behavior.

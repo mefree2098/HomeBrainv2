@@ -30,6 +30,7 @@ const MAX_SPEECH_LENGTH = 1000;
 // with the daemon; the launcher selects a verified, versioned release itself.
 const REACHY_APP_NAME = 'reachy-homebrain-app';
 const REACHY_CONVERSATION_APP_NAME = 'homebrain_realtime_conversation';
+const START_VOICE_IF_FREE = `/api/apps/start-app/${REACHY_CONVERSATION_APP_NAME}/no-evict`;
 const managedAppNames = new Set([REACHY_APP_NAME, REACHY_CONVERSATION_APP_NAME]);
 const appUpdateStates = ['staging', 'staged', 'updating'];
 const REACHY_DAEMON_PORT = 8000;
@@ -148,6 +149,7 @@ const SAFE_SETTING_KEYS = new Set([
   'identityEnabled',
   'speechDirectionEnabled',
   'faceTrackingDefault',
+  'voiceAutoStart',
   'callsEnabled',
   'personality',
   'idleMotionEnabled',
@@ -560,6 +562,7 @@ function defaultSafeSettings() {
     cameraEnabled: false,
     presenceDetectionEnabled: false,
     snapshotEnabled: false,
+    voiceAutoStart: false,
     callsEnabled: false,
     allowHighRiskVoiceActions: false,
     identityEnabled: false,
@@ -593,6 +596,7 @@ function normalizeSafeSettings(input = {}, options = {}) {
           throw createServiceError(error.message);
         }
         break;
+      case 'voiceAutoStart':
       case 'callsEnabled':
       case 'wakeWordEnabled':
       case 'microphoneEnabled':
@@ -1780,11 +1784,76 @@ class ReachyMiniService {
     });
   }
 
+  // A wireless daemon can boot asleep and defer its startup app until a physical wake.
+  // Only fill an empty app slot. A stopped, failed, or running app has a non-null status.
+  canStartVoice(device) {
+    const reachy = getReachySettings(device);
+    const id = toId(device);
+    return !this.shuttingDown && this.voiceWebSocket && !this.isConnected(id)
+      && device.settings?.registered === true && reachy.safeSettings?.voiceAutoStart === true
+      && !reachy.privacyFault && companionAddress(reachy) && reachy.unitId
+      && /^\d+\.\d+\.\d+$/.test(reachy.appVersion) && compareVersions(reachy.appVersion, '0.1.32') >= 0
+      && !appUpdateStates.includes(reachy.appManagement?.state)
+      && !this.updateOperations.has(id) && !this.updateRequests.has(id);
+  }
+
+  async startVoiceIfIdle(device) {
+    if (!this.canStartVoice(device)) return false;
+    const signal = AbortSignal.timeout(12000);
+    const read = endpoint => this.requestDaemon(device, 'GET', endpoint, undefined, { signal });
+    if (await read('/api/apps/current-app-status') !== null) return false;
+    const startup = await read('/api/apps/startup-app');
+    if (startup?.startup_app !== REACHY_CONVERSATION_APP_NAME) return false;
+    const status = await read('/api/daemon/status');
+    const backend = status?.backend_status;
+    if (status?.state !== 'running' || status.error || !backend?.ready || backend.error) return false;
+
+    const fresh = await this.getRobot(toId(device));
+    if (!this.canStartVoice(fresh)
+      || getReachySettings(fresh).unitId !== getReachySettings(device).unitId
+      || companionAddress(getReachySettings(fresh)) !== companionAddress(getReachySettings(device))) return false;
+    await this.requestDaemon(fresh, 'POST', START_VOICE_IF_FREE, undefined, { signal });
+    void eventStreamService.publishSafe({
+      type: 'reachy.voice_start_requested', source: REACHY_DEVICE_SOURCE, category: 'robot',
+      payload: { deviceId: toId(fresh) }, tags: ['reachy', 'startup']
+    });
+    return true;
+  }
+
+  async reconcileVoiceStartup() {
+    if (this.shuttingDown || this.voiceStartupRunning || mongoose.connection.readyState !== 1) return;
+    this.voiceStartupRunning = true;
+    try {
+      const robots = await VoiceDevice.find({
+        deviceType: REACHY_DEVICE_TYPE, 'settings.registered': true,
+        'settings.reachy.safeSettings.voiceAutoStart': true
+      });
+      for (const device of robots) {
+        if (this.shuttingDown) break;
+        try {
+          await this.startVoiceIfIdle(device);
+        } catch (error) {
+          // Powered-off robots are expected. Retry on the next recovery pass.
+          if (error.code !== 'REACHY_DAEMON_UNREACHABLE') {
+            console.warn('ReachyMiniService: voice startup deferred', { deviceId: toId(device), code: error.code });
+          }
+        }
+      }
+    } finally {
+      this.voiceStartupRunning = false;
+    }
+  }
+
   async initializeUpdateRecovery() {
     if (this.shuttingDown) return;
+    const startVoices = () => this.reconcileVoiceStartup().catch(error => {
+      console.warn('ReachyMiniService: startup check failed', { code: error.code });
+    });
+    void startVoices();
     await this.reconcileInterruptedUpdates();
     if (this.updateRecoveryTimer || this.shuttingDown) return;
     this.updateRecoveryTimer = setInterval(() => {
+      void startVoices();
       void this.reconcileInterruptedUpdates().catch((error) => {
         console.warn(`ReachyMiniService: periodic update recovery failed: ${error.message}`);
       });
@@ -3021,7 +3090,10 @@ class ReachyMiniService {
   }
 
   async requestDaemon(device, method, endpoint, data = undefined, options = {}) {
-    const allowed = (method === 'GET' && endpoint === '/api/apps/current-app-status')
+    const allowed = (method === 'GET' && [
+      '/api/apps/current-app-status', '/api/apps/startup-app', '/api/daemon/status'
+    ].includes(endpoint))
+      || (method === 'POST' && endpoint === START_VOICE_IF_FREE)
       || (method === 'POST' && (endpoint === '/api/apps/stop-current-app'
         || [...managedAppNames].some(name => endpoint === `/api/apps/start-app/${name}`)));
     if (!allowed) {
