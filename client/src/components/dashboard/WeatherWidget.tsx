@@ -46,11 +46,11 @@ const resolveCurrentPosition = () => new Promise<GeolocationPosition>((resolve, 
   })
 })
 
-const formatTemperature = (value: number | null) => value === null ? "--" : `${Math.round(value)}°`
-const formatPercent = (value: number | null) => value === null ? "--" : `${Math.round(value)}%`
-const formatWind = (value: number | null) => value === null ? "--" : `${Math.round(value)} mph`
-const formatRain = (value: number | null) => value === null ? "--" : `${value.toFixed(2)} in`
-const formatPressure = (value: number | null) => value === null ? "--" : `${value.toFixed(2)} inHg`
+const formatTemperature = (value: number | null | undefined) => value == null ? "--" : `${Math.round(value)}°`
+const formatPercent = (value: number | null | undefined) => value == null ? "--" : `${Math.round(value)}%`
+const formatWind = (value: number | null | undefined) => value == null ? "--" : `${Math.round(value)} mph`
+const formatRain = (value: number | null | undefined) => value == null ? "--" : `${value.toFixed(2)} in`
+const formatPressure = (value: number | null | undefined) => value == null ? "--" : `${value.toFixed(2)} inHg`
 const formatUv = (value: number | null | undefined) => value == null ? "--" : value.toFixed(1)
 const formatAqi = (value: number | null | undefined) => value == null ? "--" : `${Math.round(value)}`
 const formatBatteryVoltage = (value: number | null | undefined) => value == null ? "--" : `${value.toFixed(2)} V`
@@ -59,20 +59,13 @@ const formatPm25 = (value: number | null | undefined) => value == null ? "--" : 
 const selectMostRecentTimestamp = (...values: Array<string | null | undefined>) => {
   let latest: Date | null = null
 
-  values.forEach((value) => {
-    if (!value) {
-      return
-    }
-
+  for (const value of values) {
+    if (!value) continue
     const candidate = new Date(value)
-    if (Number.isNaN(candidate.getTime())) {
-      return
-    }
-
-    if (!latest || candidate > latest) {
+    if (!Number.isNaN(candidate.getTime()) && (!latest || candidate > latest)) {
       latest = candidate
     }
-  })
+  }
 
   return latest ? latest.toISOString() : null
 }

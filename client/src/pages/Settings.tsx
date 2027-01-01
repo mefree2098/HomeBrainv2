@@ -1,3 +1,4 @@
+import { requestFailure } from "@/api/requestError"
 import { IndoorClimateSourceCard } from "@/components/settings/IndoorClimateSourceCard"
 import { useState, useEffect, ChangeEvent, forwardRef, type ComponentProps } from "react"
 import { applyDynamicDnsStatus } from "@/lib/dynamicDnsStatus"
@@ -618,6 +619,31 @@ const Input = forwardRef<HTMLInputElement, ComponentProps<typeof BaseInput>>((pr
 ))
 Input.displayName = "SettingsInput"
 
+type SystemHealth = {
+  database?: { collections?: Record<string, number>; retentionDays?: Record<string, number> }
+  devices?: { offline: number; online: number; total: number }
+  integrations?: { harmony?: { trackedDevices: number }; smartthings?: { connected: boolean } }
+  voiceSystem?: { devices: number; online: number }
+}
+
+type SmartThingsStatus = {
+  isConfigured: boolean
+  isConnected: boolean
+  clientId?: string
+  clientSecret?: string
+  redirectUri?: string
+  deviceCount: number
+  sthm?: {
+    lastArmState?: string
+    lastArmStateUpdatedAt?: string
+    lastCommandResult?: string
+    lastCommandRequestedAt?: string
+    lastCommandRequestedState?: string
+    lastCommandError?: string
+    lastCommandDeviceId?: string
+  }
+}
+
 export function Settings() {
   const { toast } = useToast()
   const navigate = useNavigate()
@@ -638,7 +664,7 @@ export function Settings() {
   const [testingElevenLabsTts, setTestingElevenLabsTts] = useState(false)
   const [previewingElevenLabsTts, setPreviewingElevenLabsTts] = useState(false)
   const [elevenLabsVoices, setElevenLabsVoices] = useState<TtsVoice[]>([])
-  const [smartthingsStatus, setSmartthingsStatus] = useState(null)
+  const [smartthingsStatus, setSmartthingsStatus] = useState<SmartThingsStatus | null>(null)
   const [testingSmartThings, setTestingSmartThings] = useState(false)
   const [configuringSmartThings, setConfiguringSmartThings] = useState(false)
   const [disconnectingSmartThings, setDisconnectingSmartThings] = useState(false)
@@ -777,7 +803,7 @@ export function Settings() {
   const [smbBackupScheduleStatus, setSmbBackupScheduleStatus] = useState<SmbBackupScheduleStatusResponse | null>(null)
   const [deviceRestartStatus, setDeviceRestartStatus] = useState<DeviceRestartStatusResponse | null>(null)
   const [rebootingDevice, setRebootingDevice] = useState(false)
-  const [healthData, setHealthData] = useState(null)
+  const [healthData, setHealthData] = useState<SystemHealth | null>(null)
   const [llmPriorityList, setLlmPriorityList] = useState<string[]>(['local', 'codex', 'openai', 'anthropic'])
   const [savingPriority, setSavingPriority] = useState(false)
   const [codexModels, setCodexModels] = useState<CodexModelOption[]>([])
@@ -852,8 +878,8 @@ export function Settings() {
       securityArmAwayExitDelaySeconds: 30,
       securityPinRequireForArm: false,
       securityPinRequireForDisarm: false,
-      securityPins: [],
-      securitySirenOutputDeviceIds: [],
+      securityPins: Array<SecurityPinFormEntry>(),
+      securitySirenOutputDeviceIds: Array<string>(),
       deviceRestartScheduleEnabled: false,
       deviceRestartScheduleFrequency: "weekly",
       deviceRestartScheduleDayOfWeek: 0,
@@ -1796,7 +1822,7 @@ export function Settings() {
       if (showToast) {
         toast({
           title: "Failed to load Harmony hubs",
-          description: error.message || "Unable to fetch Harmony hub details.",
+          description: requestFailure(error).message || "Unable to fetch Harmony hub details.",
           variant: "destructive"
         })
       }
@@ -1843,7 +1869,7 @@ export function Settings() {
       console.error('Harmony discovery failed:', error)
       toast({
         title: "Harmony discovery failed",
-        description: error.message || "Unable to discover Harmony hubs on your network.",
+        description: requestFailure(error).message || "Unable to discover Harmony hubs on your network.",
         variant: "destructive"
       })
     } finally {
@@ -1869,7 +1895,7 @@ export function Settings() {
       console.error('Harmony state sync failed:', error)
       toast({
         title: "Harmony state sync failed",
-        description: error.message || "Unable to refresh Harmony hub activity state.",
+        description: requestFailure(error).message || "Unable to refresh Harmony hub activity state.",
         variant: "destructive"
       })
     } finally {
@@ -1893,7 +1919,7 @@ export function Settings() {
       console.error('Harmony Hub device sync failed:', error)
       toast({
         title: "Harmony Hub sync failed",
-        description: error.message || "Unable to sync Harmony Hub activities into activity devices.",
+        description: requestFailure(error).message || "Unable to sync Harmony Hub activities into activity devices.",
         variant: "destructive"
       })
     } finally {
@@ -1917,7 +1943,7 @@ export function Settings() {
       console.error('Failed to start Harmony activity:', error)
       toast({
         title: "Failed to start activity",
-        description: error.message || "Unable to start Harmony activity.",
+        description: requestFailure(error).message || "Unable to start Harmony activity.",
         variant: "destructive"
       })
     } finally {
@@ -1941,7 +1967,7 @@ export function Settings() {
       console.error('Failed to turn off Harmony hub:', error)
       toast({
         title: "Failed to turn off hub",
-        description: error.message || "Unable to power off Harmony activity.",
+        description: requestFailure(error).message || "Unable to power off Harmony activity.",
         variant: "destructive"
       })
     } finally {
@@ -2214,7 +2240,7 @@ export function Settings() {
       console.error('Failed to save settings:', error)
       toast({
         title: "Error",
-        description: error.message || "Failed to save settings",
+        description: requestFailure(error).message || "Failed to save settings",
         variant: "destructive"
       })
     } finally {
@@ -3488,7 +3514,7 @@ export function Settings() {
       console.error('ElevenLabs API key test failed:', error);
       toast({
         title: "API Key Invalid",
-        description: error.message || "Failed to connect to ElevenLabs API",
+        description: requestFailure(error).message || "Failed to connect to ElevenLabs API",
         variant: "destructive"
       });
     } finally {
@@ -3517,7 +3543,7 @@ export function Settings() {
       console.error('OpenAI API key test failed:', error);
       toast({
         title: "API Key Invalid",
-        description: error.message || "Failed to connect to OpenAI API",
+        description: requestFailure(error).message || "Failed to connect to OpenAI API",
         variant: "destructive"
       });
     } finally {
@@ -3546,7 +3572,7 @@ export function Settings() {
       console.error('Anthropic API key test failed:', error);
       toast({
         title: "API Key Invalid",
-        description: error.message || "Failed to connect to Anthropic API",
+        description: requestFailure(error).message || "Failed to connect to Anthropic API",
         variant: "destructive"
       });
     } finally {
@@ -3583,7 +3609,7 @@ export function Settings() {
       console.error('Local LLM endpoint test failed:', error);
       toast({
         title: "Connection Failed",
-        description: error.message || "Failed to connect to local LLM endpoint",
+        description: requestFailure(error).message || "Failed to connect to local LLM endpoint",
         variant: "destructive"
       });
     } finally {
@@ -3895,7 +3921,7 @@ export function Settings() {
       console.error('Failed to generate Alexa link code:', error)
       toast({
         title: "Alexa pairing failed",
-        description: error.message || "Failed to generate Alexa pairing code",
+        description: requestFailure(error).message || "Failed to generate Alexa pairing code",
         variant: "destructive"
       })
     } finally {
@@ -3942,7 +3968,7 @@ export function Settings() {
       console.error('Failed to pair Alexa broker:', error)
       toast({
         title: "Alexa broker pairing failed",
-        description: error.message || "Failed to pair HomeBrain with the Alexa broker.",
+        description: requestFailure(error).message || "Failed to pair HomeBrain with the Alexa broker.",
         variant: "destructive"
       })
     } finally {
@@ -3972,7 +3998,7 @@ export function Settings() {
       console.error('Failed to sync Alexa discovery:', error)
       toast({
         title: "Alexa sync failed",
-        description: error.message || "Failed to sync Alexa discovery catalog",
+        description: requestFailure(error).message || "Failed to sync Alexa discovery catalog",
         variant: "destructive"
       })
     } finally {
@@ -3995,7 +4021,7 @@ export function Settings() {
       console.error('Failed to flush Alexa broker events:', error)
       toast({
         title: "Alexa broker flush failed",
-        description: error.message || "Failed to flush queued Alexa broker events.",
+        description: requestFailure(error).message || "Failed to flush queued Alexa broker events.",
         variant: "destructive"
       })
     } finally {
@@ -4034,7 +4060,7 @@ export function Settings() {
       console.error('Failed to sync Alexa household discovery:', error)
       toast({
         title: "Alexa rediscovery failed",
-        description: error.message || "Failed to queue Alexa discovery updates for that household.",
+        description: requestFailure(error).message || "Failed to queue Alexa discovery updates for that household.",
         variant: "destructive"
       })
     } finally {
@@ -4064,7 +4090,7 @@ export function Settings() {
       console.error('Failed to revoke Alexa household:', error)
       toast({
         title: "Alexa revoke failed",
-        description: error.message || "Failed to revoke the selected Alexa household.",
+        description: requestFailure(error).message || "Failed to revoke the selected Alexa household.",
         variant: "destructive"
       })
     } finally {
@@ -4094,7 +4120,7 @@ export function Settings() {
       console.error('Failed to save Alexa voice user:', error)
       toast({
         title: "Alexa voice user update failed",
-        description: error.message || "Failed to save the Alexa voice user mapping.",
+        description: requestFailure(error).message || "Failed to save the Alexa voice user mapping.",
         variant: "destructive"
       })
     } finally {
@@ -4131,7 +4157,7 @@ export function Settings() {
       console.error('Failed to delete Alexa voice user:', error)
       toast({
         title: "Alexa voice user delete failed",
-        description: error.message || "Failed to delete the Alexa voice-user mapping.",
+        description: requestFailure(error).message || "Failed to delete the Alexa voice-user mapping.",
         variant: "destructive"
       })
     } finally {
@@ -4175,7 +4201,7 @@ export function Settings() {
       console.error('SmartThings OAuth configuration failed:', error);
       toast({
         title: "Configuration Failed",
-        description: error.message || "Failed to configure SmartThings OAuth",
+        description: requestFailure(error).message || "Failed to configure SmartThings OAuth",
         variant: "destructive"
       });
     } finally {
@@ -4197,7 +4223,7 @@ export function Settings() {
       console.error('Failed to get SmartThings authorization URL:', error);
       toast({
         title: "Connection Failed",
-        description: error.message || "Failed to get SmartThings authorization URL. Please ensure OAuth is configured first.",
+        description: requestFailure(error).message || "Failed to get SmartThings authorization URL. Please ensure OAuth is configured first.",
         variant: "destructive"
       });
     }
@@ -4228,7 +4254,7 @@ export function Settings() {
       console.error('SmartThings connection test failed:', error);
       toast({
         title: "Connection Failed",
-        description: error.message || "Failed to connect to SmartThings API",
+        description: requestFailure(error).message || "Failed to connect to SmartThings API",
         variant: "destructive"
       });
     } finally {
@@ -4255,7 +4281,7 @@ export function Settings() {
       console.error('SmartThings disconnection failed:', error);
       toast({
         title: "Disconnection Failed",
-        description: error.message || "Failed to disconnect SmartThings integration",
+        description: requestFailure(error).message || "Failed to disconnect SmartThings integration",
         variant: "destructive"
       });
     } finally {
@@ -4658,14 +4684,14 @@ export function Settings() {
       if (response.success) {
         toast({
           title: "Data Cleared",
-          description: `Successfully cleared ${Object.values(response.results).reduce((a, b) => a + b, 0)} items`
+          description: `Successfully cleared ${Object.values(response.results).filter((value): value is number => typeof value === "number").reduce((a, b) => a + b, 0)} items`
         });
       }
     } catch (error) {
       console.error('Clear fake data failed:', error);
       toast({
         title: "Clear Failed",
-        description: error.message || "Failed to clear fake data",
+        description: requestFailure(error).message || "Failed to clear fake data",
         variant: "destructive"
       });
     } finally {
@@ -4682,14 +4708,14 @@ export function Settings() {
       if (response.success) {
         toast({
           title: "Data Injected",
-          description: `Successfully injected ${Object.values(response.results).reduce((a, b) => a + b, 0)} items`
+          description: `Successfully injected ${Object.values(response.results).filter((value): value is number => typeof value === "number").reduce((a, b) => a + b, 0)} items`
         });
       }
     } catch (error) {
       console.error('Inject fake data failed:', error);
       toast({
         title: "Inject Failed",
-        description: error.message || "Failed to inject fake data",
+        description: requestFailure(error).message || "Failed to inject fake data",
         variant: "destructive"
       });
     } finally {
@@ -4713,7 +4739,7 @@ export function Settings() {
       console.error('SmartThings sync failed:', error);
       toast({
         title: "Sync Failed",
-        description: error.message || "Failed to sync SmartThings devices",
+        description: requestFailure(error).message || "Failed to sync SmartThings devices",
         variant: "destructive"
       });
     } finally {
@@ -4813,7 +4839,7 @@ export function Settings() {
       console.error('INSTEON sync failed:', error);
       toast({
         title: "Sync Failed",
-        description: error.message || "Failed to sync INSTEON devices",
+        description: requestFailure(error).message || "Failed to sync INSTEON devices",
         variant: "destructive"
       });
     } finally {
@@ -4864,7 +4890,7 @@ export function Settings() {
       console.error('Harmony Hub sync failed:', error);
       toast({
         title: "Sync Failed",
-        description: error.message || "Failed to sync Harmony Hub activity devices",
+        description: requestFailure(error).message || "Failed to sync Harmony Hub activity devices",
         variant: "destructive"
       });
     } finally {
@@ -4888,7 +4914,7 @@ export function Settings() {
       console.error('Clear SmartThings devices failed:', error);
       toast({
         title: "Clear Failed",
-        description: error.message || "Failed to clear SmartThings devices",
+        description: requestFailure(error).message || "Failed to clear SmartThings devices",
         variant: "destructive"
       });
     } finally {
@@ -4912,7 +4938,7 @@ export function Settings() {
       console.error('Clear INSTEON devices failed:', error);
       toast({
         title: "Clear Failed",
-        description: error.message || "Failed to clear INSTEON devices",
+        description: requestFailure(error).message || "Failed to clear INSTEON devices",
         variant: "destructive"
       });
     } finally {
@@ -4937,7 +4963,7 @@ export function Settings() {
       console.error('Clear Harmony Hub activity devices failed:', error);
       toast({
         title: "Clear Failed",
-        description: error.message || "Failed to clear Harmony Hub activity devices",
+        description: requestFailure(error).message || "Failed to clear Harmony Hub activity devices",
         variant: "destructive"
       });
     } finally {
@@ -4961,7 +4987,7 @@ export function Settings() {
       console.error('Reset settings failed:', error);
       toast({
         title: "Reset Failed",
-        description: error.message || "Failed to reset settings",
+        description: requestFailure(error).message || "Failed to reset settings",
         variant: "destructive"
       });
     } finally {
@@ -4988,7 +5014,7 @@ export function Settings() {
       console.error("Device reboot failed:", error)
       toast({
         title: "Reboot failed",
-        description: error.message || "Failed to dispatch the device reboot command.",
+        description: requestFailure(error).message || "Failed to dispatch the device reboot command.",
         variant: "destructive"
       })
     } finally {
@@ -5013,7 +5039,7 @@ export function Settings() {
       console.error('Clear SmartThings integration failed:', error);
       toast({
         title: "Clear Failed",
-        description: error.message || "Failed to clear SmartThings integration",
+        description: requestFailure(error).message || "Failed to clear SmartThings integration",
         variant: "destructive"
       });
     } finally {
@@ -5037,7 +5063,7 @@ export function Settings() {
       console.error('Clear voice history failed:', error);
       toast({
         title: "Clear Failed",
-        description: error.message || "Failed to clear voice command history",
+        description: requestFailure(error).message || "Failed to clear voice command history",
         variant: "destructive"
       });
     } finally {
@@ -5062,7 +5088,7 @@ export function Settings() {
       console.error('Health check failed:', error);
       toast({
         title: "Health Check Failed",
-        description: error.message || "Failed to perform health check",
+        description: requestFailure(error).message || "Failed to perform health check",
         variant: "destructive"
       });
     } finally {
@@ -5097,7 +5123,7 @@ export function Settings() {
       console.error('Export config failed:', error);
       toast({
         title: "Export Failed",
-        description: error.message || "Failed to export configuration",
+        description: requestFailure(error).message || "Failed to export configuration",
         variant: "destructive"
       });
     } finally {
@@ -5321,7 +5347,7 @@ export function Settings() {
       console.error('Failed to save LLM priority list:', error);
       toast({
         title: "Error",
-        description: error.message || "Failed to save LLM priority list",
+        description: requestFailure(error).message || "Failed to save LLM priority list",
         variant: "destructive"
       });
     } finally {
@@ -5340,7 +5366,7 @@ export function Settings() {
   };
 
   const getProviderIcon = (provider: string) => {
-    const icons: Record<string, JSX.Element> = {
+    const icons: Record<string, React.JSX.Element> = {
       'openai': <Cpu className="h-4 w-4 text-blue-600" />,
       'anthropic': <Cpu className="h-4 w-4 text-orange-600" />,
       'local': <Server className="h-4 w-4 text-green-600" />,

@@ -16,7 +16,7 @@ describe("cumulative rainfall tooltip", () => {
     const html = renderToStaticMarkup(
       <ChartContainer config={config}>
         <CumulativeRainfallTooltip active label={observedAt} payload={[
-          { dataKey: "total", name: "total", value: 1.277, payload: { observedAt, total: 1.277 } }
+          { graphicalItemId: "rain", dataKey: "total", name: "total", value: 1.277, payload: { observedAt, total: 1.277 } }
         ]} />
       </ChartContainer>
     )
@@ -28,7 +28,7 @@ describe("cumulative rainfall tooltip", () => {
     const html = renderToStaticMarkup(
       <ChartContainer config={config}>
         <CumulativeRainfallTooltip active label="Cumulative rainfall" payload={[
-          { dataKey: "total", name: "total", value: 0, payload: { observedAt, total: 0 } }
+          { graphicalItemId: "rain", dataKey: "total", name: "total", value: 0, payload: { observedAt, total: 0 } }
         ]} />
       </ChartContainer>
     )

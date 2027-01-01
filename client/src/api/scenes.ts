@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 export type SceneDeviceAction = {
@@ -37,7 +38,7 @@ export const getScenes = async () => {
     return response.data;
   } catch (error) {
     console.error('Error fetching scenes:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -57,7 +58,7 @@ export const activateScene = async (data: {
     return response.data;
   } catch (error) {
     console.error('Error activating scene:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -76,7 +77,7 @@ export const deactivateScene = async (data: {
     return response.data;
   } catch (error) {
     console.error('Error deactivating scene:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -97,7 +98,7 @@ export const createScene = async (data: {
     return response.data;
   } catch (error) {
     console.error('Error creating scene:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -112,7 +113,7 @@ export const createSceneFromNaturalLanguage = async (data: { description: string
     return response.data;
   } catch (error) {
     console.error('Error creating scene from natural language:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -135,7 +136,7 @@ export const updateScene = async (id: string, data: {
     return response.data;
   } catch (error) {
     console.error('Error updating scene:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -150,7 +151,7 @@ export const deleteScene = async (id: string) => {
     return response.data;
   } catch (error) {
     console.error('Error deleting scene:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }
 
@@ -165,6 +166,6 @@ export const getSceneById = async (id: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching scene:', error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 }

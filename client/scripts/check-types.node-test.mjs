@@ -1,32 +1,40 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import ts from 'typescript';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { collectDiagnostics, compareDiagnostics } from './check-types.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-test('typecheck ratchet rejects new signatures and additional copies of existing errors', () => {
-  assert.deepEqual(compareDiagnostics({ known: 2, newError: 1 }, { known: 1 }).added, [['known', 2], ['newError', 1]]);
-});
-test('typecheck ratchet requires resolved errors to be removed from the baseline', () => {
-  assert.deepEqual(compareDiagnostics({ known: 1 }, { known: 2, fixed: 1 }), { added: [], removed: [['known', 2], ['fixed', 1]] });
-  assert.deepEqual(compareDiagnostics({ known: 1 }, { known: 1 }), { added: [], removed: [] });
-});
-
-test('real compiler diagnostics are repeatable across line movement and detect duplicate errors', (t) => {
+test('the production typecheck rejects a strict null error in either project', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'homebrain-type-gate-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const [config, file] of [['app', 'source.ts'], ['node', 'node.ts']]) {
-    fs.writeFileSync(path.join(root, `tsconfig.${config}.json`), JSON.stringify({ files: [file], compilerOptions: { strict: true, types: [], skipLibCheck: true } }));
+  const client = fileURLToPath(new URL('../', import.meta.url));
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(client, 'package.json'), 'utf8'));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { typecheck: scripts.typecheck } }));
+  const check = () => spawnSync('npm', ['run', '--silent', 'typecheck'], {
+    cwd: root, encoding: 'utf8',
+    env: { ...process.env, PATH: path.join(client, 'node_modules', '.bin') + path.delimiter + process.env.PATH },
+  });
+  const projects = ['app', 'node'];
+  for (const name of projects) {
+    const { config, error } = ts.readConfigFile(path.join(client, 'tsconfig.' + name + '.json'), ts.sys.readFile);
+    assert.equal(error, undefined);
+    assert.equal(config.compilerOptions.strict, true);
+    fs.writeFileSync(path.join(root, 'tsconfig.' + name + '.json'), JSON.stringify({
+      compilerOptions: { ...config.compilerOptions, types: [] }, files: [name + '.ts'],
+    }));
+    fs.writeFileSync(path.join(root, name + '.ts'), 'export const value: number = 1;');
   }
-  const source = "const value: number = 'wrong';\n";
-  fs.writeFileSync(path.join(root, 'source.ts'), source);
-  fs.writeFileSync(path.join(root, 'node.ts'), 'export {};');
-  const baseline = collectDiagnostics(root);
-  assert.equal(Object.values(baseline).reduce((a, b) => a + b, 0), 1);
-  assert.deepEqual(collectDiagnostics(root), baseline);
-  fs.writeFileSync(path.join(root, 'source.ts'), `\n\n${source}`);
-  assert.deepEqual(collectDiagnostics(root), baseline);
-  fs.writeFileSync(path.join(root, 'source.ts'), `${source}function another() {\n${source}}`);
-  assert.equal(compareDiagnostics(collectDiagnostics(root), baseline).added.length, 1);
+  const valid = check();
+  assert.equal(valid.status, 0, valid.stderr + valid.stdout);
+  for (const name of projects) {
+    const source = path.join(root, name + '.ts');
+    fs.writeFileSync(source, 'export const value: number = null;');
+    const invalid = check();
+    assert.notEqual(invalid.status, 0);
+    assert.ok(invalid.stdout.includes(name + '.ts(') && invalid.stdout.includes('TS2322'), invalid.stdout + invalid.stderr);
+    fs.writeFileSync(source, 'export const value: number = 1;');
+  }
 });

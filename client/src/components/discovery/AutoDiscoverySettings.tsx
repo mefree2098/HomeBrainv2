@@ -1,3 +1,4 @@
+import { requestFailure } from "@/api/requestError"
 import { useState, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -80,7 +81,7 @@ export function AutoDiscoverySettings({ onStatusChange }: AutoDiscoverySettingsP
       console.error('Failed to toggle auto-discovery:', error);
       toast({
         title: "Toggle Failed",
-        description: error.message || "Failed to toggle auto-discovery",
+        description: requestFailure(error).message || "Failed to toggle auto-discovery",
         variant: "destructive"
       });
     } finally {

@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 import type { InsteonIsySyncRunLogEntry, InsteonStatusResponse } from './insteon';
 
@@ -158,7 +159,7 @@ export const getDeviceRestartStatus = async () => {
     return response.data as DeviceRestartStatusResponse;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -174,7 +175,7 @@ export const triggerDeviceReboot = async () => {
     };
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -188,7 +189,7 @@ export const clearAllFakeData = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -202,7 +203,7 @@ export const injectFakeData = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -217,7 +218,7 @@ export const forceSmartThingsSync = async () => {
   } catch (error) {
     console.error(error);
     // Handle both 400 (not configured) and 500 (other errors) responses
-    const errorMessage = error?.response?.data?.message || error?.response?.data?.error || error.message;
+    const errorMessage = requestErrorMessage(error);
     throw new Error(errorMessage);
   }
 };
@@ -232,7 +233,7 @@ export const forceInsteonSync = async () => {
     return response.data as InsteonMaintenanceSyncResponse;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -242,7 +243,7 @@ export const startInsteonSyncRun = async (payload: { skipExisting?: boolean } = 
     return response.data as { success: boolean; runId: string; run: InsteonMaintenanceSyncRunSnapshot };
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -252,7 +253,7 @@ export const getInsteonSyncRun = async (runId: string) => {
     return response.data as { success: boolean; run: InsteonMaintenanceSyncRunSnapshot };
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -262,7 +263,7 @@ export const cancelInsteonSyncRun = async (runId: string) => {
     return response.data as { success: boolean; message?: string; run: InsteonMaintenanceSyncRunSnapshot };
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -276,7 +277,7 @@ export const forceHarmonySync = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['error', 'message']));
   }
 };
 
@@ -290,7 +291,7 @@ export const clearSmartThingsDevices = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -304,7 +305,7 @@ export const clearInsteonDevices = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -318,7 +319,7 @@ export const clearHarmonyDevices = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['error', 'message']));
   }
 };
 
@@ -332,7 +333,7 @@ export const resetSettingsToDefaults = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -346,7 +347,7 @@ export const clearSmartThingsIntegration = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    const errorMessage = error?.response?.data?.message || error?.response?.data?.error || error.message;
+    const errorMessage = requestErrorMessage(error);
     throw new Error(errorMessage);
   }
 };
@@ -361,7 +362,7 @@ export const clearVoiceCommandHistory = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -375,7 +376,7 @@ export const performHealthCheck = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -389,7 +390,7 @@ export const exportConfiguration = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -411,7 +412,7 @@ export const downloadDisasterRecoveryBackup = async () => {
     };
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -425,7 +426,7 @@ export const startSmbDisasterRecoveryBackup = async (payload: SmbDisasterRecover
     };
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -435,7 +436,7 @@ export const testSmbDisasterRecoveryBackup = async (payload: SmbBackupConnection
     return response.data as SmbBackupConnectionTestResponse;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -450,7 +451,7 @@ export const getSmbBackupScheduleStatus = async () => {
     return response.data as SmbBackupScheduleStatusResponse;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -463,7 +464,7 @@ export const getLatestDisasterRecoveryBackupJob = async () => {
     };
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -488,7 +489,7 @@ export const uploadDisasterRecoveryBackup = async (file: File) => {
     };
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };
 
@@ -501,6 +502,6 @@ export const getLatestDisasterRecoveryRestoreJob = async () => {
     };
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error, ['error']));
   }
 };

@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 // Description: Get SmartThings integration status
@@ -10,7 +11,7 @@ export const getSmartThingsStatus = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -28,7 +29,7 @@ export const configureSmartThingsOAuth = async (config: {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -42,7 +43,7 @@ export const getSmartThingsAuthUrl = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -56,7 +57,7 @@ export const testSmartThingsConnection = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -70,7 +71,7 @@ export const disconnectSmartThings = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -84,7 +85,7 @@ export const getSmartThingsDevices = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -98,7 +99,7 @@ export const getSmartThingsDevice = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -112,7 +113,7 @@ export const getSmartThingsDeviceStatus = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -136,7 +137,7 @@ export const sendSmartThingsDeviceCommand = async (
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -150,7 +151,7 @@ export const turnSmartThingsDeviceOn = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -164,7 +165,7 @@ export const turnSmartThingsDeviceOff = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -178,7 +179,7 @@ export const setSmartThingsDeviceLevel = async (deviceId: string, level: number)
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -192,7 +193,7 @@ export const getSmartThingsScenes = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -206,7 +207,7 @@ export const executeSmartThingsScene = async (sceneId: string) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -226,7 +227,7 @@ export const configureSmartThingsSthm = async (config: {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -256,7 +257,7 @@ export const armSmartThingsSthmStay = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -270,7 +271,7 @@ export const armSmartThingsSthmAway = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -284,6 +285,6 @@ export const disarmSmartThingsSthm = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };

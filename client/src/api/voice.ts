@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 import JSONbig from 'json-bigint';
 
@@ -141,7 +142,7 @@ export const interpretVoiceCommand = async (payload: {
     return response.data as VoiceCommandResult;
   } catch (error: any) {
     console.error('Error interpreting voice command:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -377,7 +378,7 @@ export const getVoiceStatus = async () => {
       // Remove failed request from cache
       requestCache.delete(cacheKey);
       console.error('Error fetching voice status:', error);
-      throw new Error(error?.response?.data?.message || error.message);
+      throw new Error(requestErrorMessage(error, ['message']));
     } finally {
       // Always clean up in-flight tracking
       IN_FLIGHT_REQUESTS.delete(cacheKey);
@@ -431,7 +432,7 @@ export const getVoiceDevices = async () => {
       // Remove failed request from cache
       requestCache.delete(cacheKey);
       console.error('Error fetching voice devices:', error);
-      throw new Error(error?.response?.data?.message || error.message);
+      throw new Error(requestErrorMessage(error, ['message']));
     } finally {
       // Always clean up in-flight tracking
       IN_FLIGHT_REQUESTS.delete(cacheKey);
@@ -455,7 +456,7 @@ export const testVoiceDevice = async (data: { deviceId: string }) => {
     return response.data;
   } catch (error) {
     console.error('Error testing voice device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -470,7 +471,7 @@ export const getVoiceDeviceById = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching voice device by ID:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -484,7 +485,7 @@ export const pushConfigToDevice = async (deviceId: string) => {
     return response.data;
   } catch (error) {
     console.error('Error pushing config to device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -494,7 +495,7 @@ export const pingTtsToDevice = async (deviceId: string, text?: string) => {
     return response.data;
   } catch (error) {
     console.error('Error sending TTS to device:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -509,7 +510,7 @@ export const updateVoiceDeviceSettings = async (deviceId: string, updates: Recor
     return response.data;
   } catch (error) {
     console.error('Error updating voice device settings:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -520,7 +521,7 @@ export const updateVoiceDeviceStatus = async (deviceId: string, status: string) 
     return response.data;
   } catch (error) {
     console.error('Error updating voice device status:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -535,7 +536,7 @@ export const getVoiceDevicesByRoom = async (room: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching voice devices by room:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }
 
@@ -550,6 +551,6 @@ export const getVoiceDevicesByStatus = async (status: string) => {
     return response.data;
   } catch (error) {
     console.error('Error fetching voice devices by status:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 }

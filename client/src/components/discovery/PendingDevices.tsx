@@ -1,3 +1,4 @@
+import { requestFailure } from "@/api/requestError"
 import { useState, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -125,7 +126,7 @@ export function PendingDevices({ onDeviceApproved, isVisible }: PendingDevicesPr
       console.error('Failed to approve device:', error);
       toast({
         title: "Approval Failed",
-        description: error.message || "Failed to approve device",
+        description: requestFailure(error).message || "Failed to approve device",
         variant: "destructive"
       });
     } finally {
@@ -148,7 +149,7 @@ export function PendingDevices({ onDeviceApproved, isVisible }: PendingDevicesPr
       console.error('Failed to reject device:', error);
       toast({
         title: "Rejection Failed",
-        description: error.message || "Failed to reject device",
+        description: requestFailure(error).message || "Failed to reject device",
         variant: "destructive"
       });
     }
@@ -173,7 +174,7 @@ export function PendingDevices({ onDeviceApproved, isVisible }: PendingDevicesPr
       console.error('Failed to clear pending devices:', error);
       toast({
         title: "Clear Failed",
-        description: error.message || "Failed to clear pending devices",
+        description: requestFailure(error).message || "Failed to clear pending devices",
         variant: "destructive"
       });
     }

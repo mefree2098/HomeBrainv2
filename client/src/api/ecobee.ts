@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 export const getEcobeeStatus = async () => {
@@ -6,7 +7,7 @@ export const getEcobeeStatus = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -20,7 +21,7 @@ export const configureEcobeeOAuth = async (config: {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -33,7 +34,7 @@ export const loginEcobeeWithPassword = async (credentials: {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -43,7 +44,7 @@ export const submitEcobeeMfa = async (payload: { code: string }) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -53,7 +54,7 @@ export const getEcobeeAuthUrl = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -63,7 +64,7 @@ export const testEcobeeConnection = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -73,7 +74,7 @@ export const disconnectEcobee = async () => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -85,6 +86,6 @@ export const getEcobeeDevices = async (options: { refresh?: boolean } = {}) => {
     return response.data;
   } catch (error) {
     console.error(error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };

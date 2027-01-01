@@ -1,3 +1,4 @@
+import { requestFailure } from "@/api/requestError"
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, ReactNode } from "react";
 import axios from "axios";
 import { getCurrentUser as apiGetCurrentUser, login as apiLogin, logout as apiLogout, register as apiRegister } from "../api/auth";
@@ -106,7 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return response as User;
     } catch (error) {
       resetAuth();
-      throw new Error(error?.message || 'Login failed');
+      throw new Error(requestFailure(error).message || 'Login failed');
     }
   }, [resetAuth, setAuthData]);
 
@@ -118,7 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return response as User;
     } catch (error) {
       resetAuth();
-      throw new Error(error?.message || 'Registration failed');
+      throw new Error(requestFailure(error).message || 'Registration failed');
     }
   }, [resetAuth, setAuthData]);
 

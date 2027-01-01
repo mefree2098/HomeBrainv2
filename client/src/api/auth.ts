@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 import type { User } from "../../../shared/types/user";
 
@@ -17,7 +18,7 @@ export const login = async (email: string, password: string) => {
     return response.data;
   } catch (error) {
     console.error('Login error:', error);
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -30,7 +31,7 @@ export const register = async (email: string, password: string) => {
     const response = await api.post('/api/auth/register', {email, password});
     return response.data;
   } catch (error) {
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -42,7 +43,7 @@ export const logout = async () => {
   try {
     return await api.post('/api/auth/logout', {});
   } catch (error) {
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };
 
@@ -56,6 +57,6 @@ export const getRegistrationStatus = async (): Promise<RegistrationStatus> => {
     const response = await api.get('/api/auth/registration-status');
     return response.data as RegistrationStatus;
   } catch (error) {
-    throw new Error(error?.response?.data?.message || error.message);
+    throw new Error(requestErrorMessage(error, ['message']));
   }
 };

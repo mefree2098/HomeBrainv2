@@ -1,3 +1,4 @@
+import { requestFailure } from "@/api/requestError"
 import { useState, useEffect } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -22,6 +23,7 @@ import {
   saveUserProfile,
   getAvailableVoices,
   updateUserProfile,
+  type UserProfile,
   type AlexaProfileMapping
 } from "@/api/profiles"
 import { generateVoicePreview, playAudioBlob } from "@/api/elevenLabs"
@@ -83,8 +85,8 @@ const normalizeAlexaMappingsForPayload = (mappings: AlexaProfileMapping[]): Alex
 export function UserProfiles() {
   const { toast } = useToast()
   const { isAdmin } = useAuth()
-  const [profiles, setProfiles] = useState([])
-  const [voices, setVoices] = useState([])
+  const [profiles, setProfiles] = useState<UserProfile[]>([])
+  const [voices, setVoices] = useState<{ id: string; name: string }[]>([])
   const [loading, setLoading] = useState(true)
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false)
@@ -412,7 +414,7 @@ export function UserProfiles() {
       console.error('Failed to play voice preview:', error)
       toast({
         title: "Error",
-        description: error.message || "Failed to play voice preview",
+        description: requestFailure(error).message || "Failed to play voice preview",
         variant: "destructive"
       })
     } finally {
@@ -475,7 +477,7 @@ export function UserProfiles() {
       console.error('Failed to update profile:', error)
       toast({
         title: "Error",
-        description: error.message || "Failed to update user profile",
+        description: requestFailure(error).message || "Failed to update user profile",
         variant: "destructive"
       })
     }
@@ -538,7 +540,7 @@ export function UserProfiles() {
                     value={watch("voiceId")}
                     onValueChange={(value) => setValue("voiceId", value)}
                     onPlayPreview={handlePlayVoicePreview}
-                    playingVoice={playingVoice}
+                    playingVoice={playingVoice ?? undefined}
                     placeholder="Select voice"
                     className="mt-1"
                   />
@@ -604,7 +606,7 @@ export function UserProfiles() {
                     value={watchEdit("voiceId")}
                     onValueChange={(value) => setValueEdit("voiceId", value)}
                     onPlayPreview={handlePlayVoicePreview}
-                    playingVoice={playingVoice}
+                    playingVoice={playingVoice ?? undefined}
                     placeholder="Select voice"
                     className="mt-1"
                   />

@@ -1577,7 +1577,7 @@ export function DeviceDetailsDialog({
           commandName
         }
       })
-      .filter((entry): entry is { key: string; label: string; commandName: string } => Boolean(entry))
+      .filter((entry) => entry !== null)
   }, [harmonyControlCommands])
   const currentGroups = useMemo(() => normalizeGroupList(device?.groups), [device?.groups])
   const draftGroups = useMemo(() => normalizeGroupList(groupInput), [groupInput])
@@ -1604,7 +1604,7 @@ export function DeviceDetailsDialog({
     contactOpenDebounceEnabled !== currentContactOpenDebounce.enabled
     || normalizedContactOpenDebounceSeconds !== currentContactOpenDebounce.seconds
   )
-  const deviceDetailsChanged = Boolean(device) && (
+  const deviceDetailsChanged = device != null && (
     normalizedDeviceNameDraft !== device.name
     || normalizedDeviceRoomDraft !== (device.room || "Unassigned")
     || normalizedDeviceTypeDraft !== device.type
@@ -2061,7 +2061,7 @@ export function DeviceDetailsDialog({
     { label: "Telemetry metrics", value: `${telemetryMetricCount} available` },
     { label: "Stored samples", value: telemetrySampleCountLabel }
   ]
-  const overviewStats = [
+  const overviewStats: DeviceOverviewStatCardProps[] = [
     {
       label: "State",
       value: primaryStateLabel,

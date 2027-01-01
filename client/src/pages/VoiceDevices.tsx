@@ -1,3 +1,4 @@
+import { requestFailure } from "@/api/requestError"
 import { useState, useEffect, useRef, useCallback } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -37,6 +38,39 @@ import { PendingDevices } from "@/components/discovery/PendingDevices"
 import { AutoDiscoverySettings } from "@/components/discovery/AutoDiscoverySettings"
 import UpdateManager from "@/components/remote/UpdateManager"
 import { useToast } from "@/hooks/useToast"
+
+type VoiceDevice = {
+  _id: string
+  name: string
+  room: string
+  status: string
+  firmwareVersion?: string
+  batteryLevel?: number | null
+  volume: number
+  microphoneSensitivity: number
+  lastSeen: string
+  audioStreamActive?: boolean
+  audioStreamStartedAt?: string
+  lastTranscriptAt?: string
+  lastTranscriptConfidence?: number
+  lastTranscriptError?: string
+  lastTranscriptModel?: string
+  lastTranscriptProvider?: string
+  lastTranscriptText?: string
+  lastWakeWord?: string
+  lastWakeWordAt?: string
+  lastWakeWordConfidence?: number
+  settings?: {
+    voiceTuning?: Partial<typeof DEFAULT_VOICE_TUNING>
+    wakeWordVad?: { minRms?: number }
+    wakeWordRuntime?: {
+      audio?: { mutedLikely?: boolean }
+      playbackGuard?: { tailMs?: number }
+      sidecar?: { minRms?: number; confirmationMs?: number; minScoreHits?: number; confidenceFloor?: number }
+      verification?: { enabled?: boolean; preRollMs?: number; tailMs?: number }
+    }
+  }
+}
 
 type VoiceTuningSliderProps = {
   label: string
@@ -177,7 +211,7 @@ const VOICE_TUNING_PRESETS = {
 
 export function VoiceDevices() {
   const { toast } = useToast()
-  const [devices, setDevices] = useState([])
+  const [devices, setDevices] = useState<VoiceDevice[]>([])
   const [loading, setLoading] = useState(true)
   const [testingDevice, setTestingDevice] = useState<string | null>(null)
   const [deletingDevice, setDeletingDevice] = useState<string | null>(null)
@@ -392,7 +426,7 @@ export function VoiceDevices() {
       console.error('Failed to initiate device update:', error)
       toast({
         title: "Update Failed",
-        description: error.message || "Failed to initiate device update",
+        description: requestFailure(error).message || "Failed to initiate device update",
         variant: "destructive"
       })
     } finally {
@@ -428,7 +462,7 @@ export function VoiceDevices() {
       console.error('Failed to initiate bulk update:', error)
       toast({
         title: "Update Failed",
-        description: error.message || "Failed to initiate bulk update",
+        description: requestFailure(error).message || "Failed to initiate bulk update",
         variant: "destructive"
       })
     } finally {
@@ -907,7 +941,7 @@ export function VoiceDevices() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                {device.batteryLevel !== null && (
+                {device.batteryLevel != null && (
                   <div className="space-y-2">
                     <div className="flex justify-between text-sm">
                       <span className="flex items-center gap-1">

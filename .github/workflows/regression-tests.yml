@@ -70,8 +70,6 @@ jobs:
         run: node ../scripts/harden-console-format-strings.js
       - name: Build production client
         if: matrix.project == 'client'
-        env:
-          HOMEBRAIN_TYPE_BASELINE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: npm run build
   remote-device-arm64:
     runs-on: ubuntu-24.04-arm

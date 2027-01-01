@@ -472,14 +472,14 @@ export default function ModelManager({ activeModel, onModelChange }: ModelManage
 
       if (
         !Number.isFinite(existing.smallestParameterB) ||
-        (Number.isFinite(model.smallestParameterB) && model.smallestParameterB < (existing.smallestParameterB ?? Number.POSITIVE_INFINITY))
+        (model.smallestParameterB != null && Number.isFinite(model.smallestParameterB) && model.smallestParameterB < (existing.smallestParameterB ?? Number.POSITIVE_INFINITY))
       ) {
         existing.smallestParameterB = Number.isFinite(model.smallestParameterB) ? model.smallestParameterB : existing.smallestParameterB;
       }
 
       if (
         !Number.isFinite(existing.pullCountValue) ||
-        (Number.isFinite(model.pullCountValue) && model.pullCountValue > (existing.pullCountValue ?? 0))
+        (model.pullCountValue != null && Number.isFinite(model.pullCountValue) && model.pullCountValue > (existing.pullCountValue ?? 0))
       ) {
         existing.pullCount = model.pullCount || existing.pullCount;
         existing.pullCountValue = model.pullCountValue ?? existing.pullCountValue;
@@ -487,7 +487,7 @@ export default function ModelManager({ activeModel, onModelChange }: ModelManage
 
       if (
         !Number.isFinite(existing.updatedDaysAgo) ||
-        (Number.isFinite(model.updatedDaysAgo) && model.updatedDaysAgo < (existing.updatedDaysAgo ?? Number.POSITIVE_INFINITY))
+        (model.updatedDaysAgo != null && Number.isFinite(model.updatedDaysAgo) && model.updatedDaysAgo < (existing.updatedDaysAgo ?? Number.POSITIVE_INFINITY))
       ) {
         existing.updated = model.updated || existing.updated;
         existing.updatedDaysAgo = model.updatedDaysAgo ?? existing.updatedDaysAgo;

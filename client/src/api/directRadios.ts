@@ -1,3 +1,4 @@
+import { requestErrorMessage } from './requestError';
 import api from './api';
 
 export type DirectRadioProtocol = 'zigbee' | 'zwave';
@@ -303,7 +304,7 @@ export const getDirectRadioStatus = async () => {
     return response.data as { success: boolean; status: DirectRadioStatus };
   } catch (error) {
     console.error('Error fetching direct radio status:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -313,7 +314,7 @@ export const getDirectRadioSerialPorts = async () => {
     return response.data as { success: boolean; serialPorts: DirectRadioSerialPort[] };
   } catch (error) {
     console.error('Error fetching direct radio serial ports:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -323,7 +324,7 @@ export const getDeviceCatalogSummary = async () => {
     return response.data as { success: boolean; summary: DeviceCatalogSummary };
   } catch (error) {
     console.error('Error fetching device catalog summary:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -337,7 +338,7 @@ export const getDeviceCatalogUpdateStatus = async () => {
     };
   } catch (error) {
     console.error('Error fetching device catalog update status:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -358,7 +359,7 @@ export const runDeviceCatalogUpdate = async ({ force = true }: { force?: boolean
     };
   } catch (error) {
     console.error('Error running device catalog update:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -377,7 +378,7 @@ export const getDirectRadioEngineLogs = async (
     return response.data as { success: boolean; logs: DirectRadioLogEntry[]; count: number; protocol?: DirectRadioLogProtocol | null };
   } catch (error) {
     console.error('Error fetching direct radio logs:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -387,7 +388,7 @@ export const clearDirectRadioEngineLogs = async (protocol?: DirectRadioLogProtoc
     return response.data as { success: boolean; cleared: number; protocol?: DirectRadioLogProtocol | null };
   } catch (error) {
     console.error('Error clearing direct radio logs:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -441,7 +442,7 @@ export const getDirectRadioMigrationPlan = async (deviceId: string, protocol?: s
     return response.data as { success: boolean; plan: DirectRadioMigrationPlan };
   } catch (error) {
     console.error('Error fetching direct radio migration plan:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -459,7 +460,7 @@ export const startDirectRadioMigration = async (payload: {
     return response.data;
   } catch (error) {
     console.error('Error starting direct radio migration:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -475,7 +476,7 @@ export const startDirectRadioPairing = async (payload: {
     return response.data;
   } catch (error) {
     console.error('Error starting direct radio pairing:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -493,7 +494,7 @@ export const submitZWaveDskPin = async (pin: string) => {
     };
   } catch (error) {
     console.error('Error submitting Z-Wave DSK PIN:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -523,7 +524,7 @@ export const refreshZWaveNodeInfo = async (
     };
   } catch (error) {
     console.error('Error refreshing Z-Wave node info:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -550,7 +551,7 @@ export const reinterviewZigbeeDevice = async (ieeeAddr: string) => {
     };
   } catch (error) {
     console.error('Error re-interviewing Zigbee device:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -574,7 +575,7 @@ export const runZigbeeEnergyScan = async (duration?: number) => {
     };
   } catch (error) {
     console.error('Error running Zigbee energy scan:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -593,7 +594,7 @@ export const changeZigbeeChannel = async (channel: number) => {
     };
   } catch (error) {
     console.error('Error changing Zigbee channel:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -610,7 +611,7 @@ export const restartDirectRadioRuntime = async (options?: { hardResetZigbee?: bo
     };
   } catch (error) {
     console.error('Error restarting direct radio runtime:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -627,7 +628,7 @@ export const advanceZigbeeFrameCounter = async (amount?: number) => {
     };
   } catch (error) {
     console.error('Error advancing Zigbee frame counter:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -650,7 +651,7 @@ export const removeFailedZWaveNode = async (
     };
   } catch (error) {
     console.error('Error removing failed Z-Wave node:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -682,7 +683,7 @@ export const replaceFailedZWaveNode = async (
     };
   } catch (error) {
     console.error('Error replacing failed Z-Wave node:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -698,7 +699,7 @@ export const stopDirectRadioPairing = async (
     return response.data as { success: boolean; status: DirectRadioStatus };
   } catch (error) {
     console.error('Error stopping direct radio pairing:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -720,13 +721,13 @@ export const startZWaveExclusion = async (
         protocol?: DirectRadioProtocol;
         mode?: 'exclusion' | string;
         expiresAt?: string | null;
-        migration?: unknown;
+        migration?: { id?: string } | null;
       };
       status?: DirectRadioStatus;
     };
   } catch (error) {
     console.error('Error starting Z-Wave exclusion:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -747,7 +748,7 @@ export const verifyDirectRadioMigrationStep = async (payload: {
     };
   } catch (error) {
     console.error('Error verifying direct radio migration step:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
 
@@ -771,6 +772,6 @@ export const finalizeDirectRadioMigration = async (payload: {
     };
   } catch (error) {
     console.error('Error finalizing direct radio migration:', error);
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error.message);
+    throw new Error(requestErrorMessage(error));
   }
 };
