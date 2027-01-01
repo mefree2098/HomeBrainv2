@@ -169,6 +169,7 @@ const DEFAULT_SETTINGS: Required<Pick<
   | "speechDirectionEnabled"
   | "faceTrackingDefault"
   | "personality"
+  | "voiceAutoStart"
   | "idleMotionEnabled"
   | "allowHighRiskVoiceActions"
   | "speakerVolume"
@@ -182,6 +183,7 @@ const DEFAULT_SETTINGS: Required<Pick<
   speechDirectionEnabled: false,
   faceTrackingDefault: false,
   personality: defaultPersonality,
+  voiceAutoStart: false,
   idleMotionEnabled: false,
   allowHighRiskVoiceActions: false,
   speakerVolume: 65,
@@ -243,6 +245,7 @@ function settingsForDevice(device: ReachyMiniDevice | null): typeof DEFAULT_SETT
     speechDirectionEnabled: Boolean(settings.speechDirectionEnabled ?? DEFAULT_SETTINGS.speechDirectionEnabled),
     faceTrackingDefault: Boolean(settings.faceTrackingDefault ?? DEFAULT_SETTINGS.faceTrackingDefault),
     personality: { ...defaultPersonality, ...settings.personality },
+    voiceAutoStart: settings.voiceAutoStart === true,
     idleMotionEnabled: Boolean(settings.idleMotionEnabled ?? DEFAULT_SETTINGS.idleMotionEnabled),
     // Direct security actions still use the existing deny-by-default voice policy.
     allowHighRiskVoiceActions: false,
@@ -1619,6 +1622,20 @@ export default function ReachyMini() {
                       onCheckedChange={(checked) => setDraftSettings((current) => ({ ...current, idleMotionEnabled: checked }))}
                       aria-label="Enable Reachy expressive idle motion"
                     />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-4 rounded-xl border border-border/60 bg-background/50 p-4">
+                    <span>
+                      <span className="block text-sm font-medium">Start HomeBrain on power-up</span>
+                      <span className="block text-xs text-muted-foreground">
+                        The hub checks every 30 seconds and starts the voice app if the app slot is empty.
+                        Requires companion 0.1.32 or later and HomeBrain Realtime Conversation selected as the
+                        startup app on Reachy. Turn this off before leaving the app slot empty for maintenance.
+                      </span>
+                    </span>
+                    <Switch checked={draftSettings.voiceAutoStart}
+                      onCheckedChange={checked => setDraftSettings(current => ({ ...current, voiceAutoStart: checked }))}
+                      aria-label="Start HomeBrain on power-up" />
                   </label>
 
                   <Separator />

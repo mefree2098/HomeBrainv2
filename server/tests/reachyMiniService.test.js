@@ -1486,3 +1486,67 @@ test('a failed state publication is retried on the next identical report', async
   await service.handleRobotState(DEVICE_ID, { awake: true });
   assert.equal(publish.mock.callCount(), 2);
 });
+
+test('power-up launches only the paired HomeBrain voice app in a free slot, without a wake or evict', async () => {
+  const device = fakeDevice();
+  const reachy = device.settings.reachy;
+  const service = new ReachyMiniService();
+  let connected = false;
+  service.setVoiceWebSocket({ isDeviceAuthenticated: () => connected });
+  service.getRobot = async () => device;
+  reachy.unitId = '0123456789abcdef';
+  reachy.appVersion = '0.1.32';
+  const requests = [];
+  const name = 'homebrain_realtime_conversation';
+  const responses = {
+    '/api/daemon/hardware-id': { hardware_id: reachy.unitId },
+    '/api/apps/current-app-status': null,
+    '/api/apps/startup-app': { startup_app: name },
+    '/api/daemon/status': { state: 'running', backend_status: { ready: true, motor_control_mode: 'disabled' } }
+  };
+  service.requestLanDaemon = async (address, method, endpoint) => {
+    assert.equal(address, reachy.daemonAddress);
+    requests.push([method, endpoint]);
+    return responses[endpoint];
+  };
+  assert.equal(await service.startVoiceIfIdle(device), false);
+  reachy.safeSettings = normalizeSafeSettings({ voiceAutoStart: true });
+  connected = true;
+  assert.equal(await service.startVoiceIfIdle(device), false);
+  connected = false;
+  reachy.appManagement.state = 'staging';
+  assert.equal(await service.startVoiceIfIdle(device), false);
+  reachy.appManagement.state = 'completed';
+  reachy.appVersion = '0.1.31';
+  assert.equal(await service.startVoiceIfIdle(device), false);
+  reachy.appVersion = '0.1.32';
+  assert.equal(requests.length, 0);
+  for (const state of ['running', 'starting', 'done', 'error']) {
+    responses['/api/apps/current-app-status'] = { state };
+    assert.equal(await service.startVoiceIfIdle(device), false);
+  }
+  responses['/api/apps/current-app-status'] = null;
+  responses['/api/apps/startup-app'].startup_app = 'some_other_app';
+  assert.equal(await service.startVoiceIfIdle(device), false);
+  responses['/api/apps/startup-app'].startup_app = name;
+  responses['/api/daemon/status'].backend_status.error = 'motor fault';
+  assert.equal(await service.startVoiceIfIdle(device), false);
+  responses['/api/daemon/status'].backend_status.error = null;
+  service.getRobot = async () => {
+    responses['/api/daemon/hardware-id'].hardware_id = 'abcdef0123456789';
+    return device;
+  };
+  await assert.rejects(service.startVoiceIfIdle(device), { code: 'REACHY_DAEMON_IDENTITY_MISMATCH' });
+  responses['/api/daemon/hardware-id'].hardware_id = reachy.unitId;
+  service.getRobot = async () => {
+    connected = true;
+    return device;
+  };
+  assert.equal(await service.startVoiceIfIdle(device), false);
+  connected = false;
+  service.getRobot = async () => device;
+  assert.equal(await service.startVoiceIfIdle(device), true);
+  assert.deepEqual(requests.filter(([method]) => method === 'POST'), [
+    ['POST', '/api/apps/start-app/homebrain_realtime_conversation/no-evict']
+  ]);
+});
