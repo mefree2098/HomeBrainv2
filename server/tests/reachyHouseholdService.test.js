@@ -382,7 +382,8 @@ test('conversation reminders are encrypted, scoped, delayed and delivered once',
   const voice = { ...person, matchedBy: 'voice' };
   const connected = () => true;
   const ask = text => service.personalRequest(voice, text, { enabled: true, reminders: true }, connected);
-  assert.match(await ask('Remind me to order batteries.'), /saved/);
+  assert.equal(await ask('Remind me to order batteries' + '!'.repeat(700)), null);
+  assert.match(await ask('Remind me to order batteries.!?'), /saved/);
   assert.doesNotMatch(person.reminder, /batteries/);
   assert.equal(await service.takeReminder(voice, connected), '');
   advance(35000);

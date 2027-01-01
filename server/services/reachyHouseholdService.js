@@ -225,7 +225,11 @@ class ReachyHouseholdService {
   }
 
   async personalRequest(person, question, traits, connected) {
-    const phrase = String(question).trim().replace(/[.!?]+$/, '');
+    if (typeof question !== 'string' || question.length > 600) return null;
+    const trimmed = question.trim();
+    let end = trimmed.length;
+    while (end && '.!?'.includes(trimmed[end - 1])) end--;
+    const phrase = trimmed.slice(0, end);
     const draft = /^(?:please )?(?:draft|create) (?:a )?workflow(?: to| that)?[,: ]+(.{10,500})$/i.exec(phrase);
     if (draft) {
       if (!traits?.enabled || !traits.workflowDrafts || !person?.adminUserId || !connected()) {
