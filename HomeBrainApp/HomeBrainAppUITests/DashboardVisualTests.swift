@@ -365,3 +365,43 @@ final class DashboardVisualTests: XCTestCase {
         add(attachment)
     }
 }
+
+extension DashboardVisualTests {
+    func testLightsOnControls() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        device.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-preview", "-ui-preview-section", "dashboard",
+                               "-ui-preview-dashboard-focus", "lighting", "-ambient.scene", "Off",
+                               "-homebrain.ios.main-menu-collapsed.regular", "YES", "-homebrain.ios.theme-mode", "dark"]
+        app.launch()
+        let button = app.buttons["dashboard-lights-on"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 25))
+        XCTAssertTrue(button.wait(for: \.label, toEqual: "4 lights on", timeout: 5))
+        button.tap()
+        let first = app.buttons["lights-off-preview-theater-0"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Theater Wall Sconce Left"].exists)
+        XCTAssertFalse(app.buttons["lights-off-preview-theater-1"].exists)
+        attachScreenshot("Lights list", from: app)
+        first.tap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        let all = app.buttons["lights-off-all"]
+        all.tap()
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["lights-off-preview-theater-2"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(button.wait(for: \.label, toEqual: "3 lights on", timeout: 5))
+        device.orientation = .portrait
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        attachScreenshot("Portrait lights", from: app)
+        button.tap()
+        all.tap()
+        app.alerts.buttons["Turn All Off"].tap()
+        XCTAssertTrue(app.staticTexts["No lights on"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(button.wait(for: \.label, toEqual: "0 lights on", timeout: 5))
+    }
+}
