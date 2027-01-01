@@ -500,3 +500,23 @@ def test_reused_decoder_returns_timestamps_relative_to_each_capture():
     following = verifier._recognize(pcm)[0]
     assert following["start"] == pytest.approx(0.2)
     assert following["end"] == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize("word", ["Hey Anna", "Hey Henry"])
+@pytest.mark.parametrize("mode", ["name", "missing", "wrong", "both", "pause", "day_pending"])
+def test_quiet_sleep_requires_matching_model_and_explicit_command(sleep_verifier, word, mode):
+    verifier, detector = sleep_verifier
+    decoder = verifier.recognizer_factory.return_value
+    label = ("Hey Henry" if word == "Hey Anna" else "Hey Anna") if mode == "wrong" else word
+    if mode not in {"missing", "day_pending"}:
+        detector.process_pcm.return_value = [WakeWordDetection(label, 0.98)]
+    pcm = bytes(PCM_BYTES_PER_SECOND // 2)
+    decoder.Result.return_value = sleep_result(word.lower())
+    if mode in {"pause", "day_pending"}:
+        assert verifier.process_sleep(pcm, detector, quiet=mode == "pause") is None
+        detector.process_pcm.return_value = []
+        decoder.Result.return_value = sleep_result("wake up", start=0.75)
+    elif mode != "name":
+        decoder.Result.return_value = sleep_result(word.lower() + " wake up")
+    expected = word if mode in {"both", "pause"} else None
+    assert verifier.process_sleep(pcm, detector, quiet=True) == expected

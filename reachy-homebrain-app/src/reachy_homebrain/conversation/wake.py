@@ -201,7 +201,9 @@ class SleepCommandListener:
 class SleepListener:
     """Stream local audio to Vosk and match a named command across speech boundaries."""
 
-    def __init__(self, recognizer_factory, model, phrases: tuple[str, ...]) -> None:
+    def __init__(self, recognizer_factory, model, phrases: tuple[str, ...], *, quiet: bool = False) -> None:
+        self.quiet = quiet
+        self.reason = ""
         self.phrases = phrases
         self.names = {phrase.casefold(): phrase for phrase in phrases}
         self.commands = {
@@ -255,13 +257,21 @@ class SleepListener:
         pending, self.pending = self.pending, None
         hits, self.detected_at = self.detected_at, {}
         spoken = " ".join(word["word"] for word in words)
+
+        def matched(phrase: str, end: float) -> bool:
+            hit = hits.get(phrase)
+            return hit is not None and -0.4 <= hit - end <= 0.55
+
         if spoken in self.names and _confident_phrase(words):
             phrase = self.names[spoken]
             end = words[-1]["end"]
             # Compare audio times, not wall time. Backlogged or stale predictions
             # must never validate a later utterance, even for the same name.
-            hit = hits.get(phrase)
-            if hit is not None and -0.4 <= hit - end <= 0.55 and 0 <= now - end <= 1.5:
+            verified = matched(phrase, end) and 0 <= now - end <= 1.5
+            if self.quiet and not verified:
+                return None
+            if verified and not self.quiet:
+                self.reason = "dual_name"
                 LOGGER.info("Sleep listener confirmed a standalone wake phrase with both local models")
                 return phrase
             self.pending = phrase, end
@@ -270,16 +280,19 @@ class SleepListener:
         if spoken in WAKE_UP_COMMANDS and pending is not None and _confident_phrase(words):
             phrase, end = pending
             if 0 <= words[0]["start"] - end <= WAKE_UP_PAUSE_SECONDS:
+                self.reason = "dual_paused_command" if self.quiet else "paused_command"
                 return phrase
         phrase = self.commands.get(spoken)
         if phrase:
             split = len(phrase.split())
             gap = words[split]["start"] - words[split - 1]["end"]
             if (
-                0 <= gap <= WAKE_UP_PAUSE_SECONDS
+                (not self.quiet or matched(phrase, words[split - 1]["end"]))
+                and 0 <= gap <= WAKE_UP_PAUSE_SECONDS
                 and _confident_phrase(words[:split])
                 and _confident_phrase(words[split:])
             ):
+                self.reason = "dual_command" if matched(phrase, words[split - 1]["end"]) else "speech_command"
                 return phrase
         return None
 
@@ -398,7 +411,9 @@ class WakeVerifier:
             if phrase.lower().startswith("hey ") and phrase[4:].strip()
         )
 
-    def process_sleep(self, pcm: bytes, detector: WakeWordRuntime) -> str | None:
+    def process_sleep(
+        self, pcm: bytes, detector: WakeWordRuntime, *, quiet: bool = False,
+    ) -> str | None:
         """Keep only the local wake recognizers active during sleep."""
         if not pcm:
             return None
@@ -408,8 +423,8 @@ class WakeVerifier:
             self.sleep_listener = None
             return None
         listener = self.sleep_listener
-        if listener is None or listener.phrases != phrases:
-            listener = SleepListener(self.recognizer_factory, self.model, phrases)
+        if listener is None or listener.phrases != phrases or listener.quiet != quiet:
+            listener = SleepListener(self.recognizer_factory, self.model, phrases, quiet=quiet)
             self.sleep_listener = listener
         return listener.process(pcm, detections)
 

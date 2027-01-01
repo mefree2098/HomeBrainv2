@@ -41,7 +41,7 @@ export function ReachyPersonalityCard({ value, onChange, motion, ready, saving, 
         <Switch aria-label="Enable personality" checked={value.enabled}
           onCheckedChange={enabled => onChange({ ...value, enabled })} />
       </div>
-      <CardDescription>These traits complement each wake phrase’s instructions. Quiet hours apply to idle gestures and automatic greetings in the selected time zone. Set equal hours to disable.</CardDescription>
+      <CardDescription>These traits complement each wake phrase’s instructions. Quiet hours pause idle gestures and automatic greetings. With companion 0.1.35 or later, say “Hey Anna, wake up” or “Hey Henry, wake up” from sleep and use the wake phrase for each request during quiet hours. Set equal hours to disable.</CardDescription>
     </CardHeader>
     <CardContent className="space-y-5">
       <div className="grid gap-6 lg:grid-cols-3">
