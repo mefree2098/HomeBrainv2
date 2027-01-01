@@ -541,6 +541,7 @@ struct SettingsView: View {
                             settingsAccountSection
                         }
                         if session.currentUser != nil || previewMode {
+                            if UIDevice.current.userInterfaceIdiom == .pad { AmbientSettings() }
                             Section("Siri") {
                                 Button {
                                     showingAppleHome = true

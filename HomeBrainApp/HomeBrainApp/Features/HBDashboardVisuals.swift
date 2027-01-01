@@ -37,6 +37,7 @@ struct HBDashboardList<Content: View>: View {
 /// Shared device surfaces, with native controls layered above them.
 struct HBDevicePanel<Content: View>: View {
     var bare = false
+    var glass = false
     var inset: CGFloat = 18
     @ViewBuilder let content: Content
     @Environment(\.colorScheme) private var colorScheme
@@ -45,7 +46,9 @@ struct HBDevicePanel<Content: View>: View {
         content
             .padding(bare ? 0 : inset)
             .background {
-                if !bare {
+                if glass {
+                    HBGlassBackground(cornerRadius: 22, variant: .panel)
+                } else if !bare {
                     HBDeviceSurface()
                 }
             }

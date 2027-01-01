@@ -1,0 +1,36 @@
+// Only local code runs here. Pass remote CSV as a string argument, never as code.
+let records = [];
+function loadCatalog(csv) {
+    const lines = csv.trim().split(/\r?\n/);
+    const fields = lines.shift().split(',');
+    const parsed = [];
+    const ids = new Set();
+    for (const line of lines) {
+        const cells = line.split(',');
+        if (cells.length !== fields.length || !cells[0].startsWith('STARLINK-')) continue;
+        const row = {};
+        fields.forEach((name, i) => { row[name] = cells[i]; });
+        if (!Number(row.NORAD_CAT_ID) || ids.has(row.NORAD_CAT_ID)) continue;
+        const rec = satellite.json2satrec(row);
+        if (!Number.isFinite(rec.jdsatepoch) || !(rec.no > 0) || !Number.isFinite(rec.bstar)) continue;
+        ids.add(row.NORAD_CAT_ID);
+        parsed.push(rec);
+    }
+    if (parsed.length < 1000 || parsed.length < 0.98*lines.length || parsed.length < records.length*0.8) return 0;
+    records = parsed;
+    return records.length;
+}
+function positions(seconds) {
+    const date = new Date(seconds*1000);
+    const jd = satellite.jday(date);
+    const rotation = satellite.gstime(date);
+    const scale = 2.7/6378.137;
+    const result = [];
+    for (const record of records) {
+        const state = satellite.sgp4(record, (jd - record.jdsatepoch)*1440);
+        if (!state || !state.position) continue;
+        const p = satellite.eciToEcf(state.position, rotation);
+        if (Number.isFinite(p.x+p.y+p.z)) result.push(p.y*scale,p.z*scale,p.x*scale);
+    }
+    return new Float32Array(result);
+}

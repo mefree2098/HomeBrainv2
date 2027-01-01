@@ -91,6 +91,33 @@ final class DashboardVisualTests: XCTestCase {
         attachScreenshot("iPad security with accessibility text", from: app)
     }
 
+    func testSecuritySensorTilesOnIPad() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        device.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-preview", "-ui-preview-section", "dashboard", "-ui-preview-dashboard-focus", "tablet-dashboard", "-homebrain.ios.main-menu-collapsed.regular", "YES", "-homebrain.ios.theme-mode", "dark"]
+        app.launch()
+        let door = app.buttons["dashboard-sensor-preview-front-door-sensor"]
+        let garage = app.buttons["dashboard-sensor-preview-garage-contact"]
+        XCTAssertTrue(door.waitForExistence(timeout: 30))
+        XCTAssertTrue(garage.waitForExistence(timeout: 10))
+        attachScreenshot("Security", from: app)
+        let secondRow = app.buttons["dashboard-sensor-preview-extra-0"]
+        XCTAssertTrue(secondRow.isHittable)
+        XCTAssertEqual(secondRow.frame.minX, door.frame.minX, accuracy: 1)
+        XCTAssertEqual(secondRow.frame.minY, door.frame.maxY + 8, accuracy: 1)
+        XCTAssertTrue(door.label.contains("Battery 100 percent"))
+        XCTAssertEqual(door.frame.width, 137, accuracy: 3)
+        XCTAssertEqual(door.frame.minY, garage.frame.minY, accuracy: 1)
+        XCTAssertGreaterThan(app.staticTexts["Climate"].frame.minX, garage.frame.maxX)
+        XCTAssertEqual(door.frame.height, 70, accuracy: 1)
+        XCTAssertEqual(door.frame.height, garage.frame.height, accuracy: 1)
+        XCTAssertTrue(garage.label.contains("Garage Entry Side Door Contact Sensor"))
+    }
+
     func testSecurityUsesOneScrollSurfaceOnPhone() {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-preview", "-ui-preview-section", "dashboard", "-ui-preview-dashboard-focus", "security", "-homebrain.ios.theme-mode", "dark"]

@@ -286,6 +286,7 @@ struct AppShellView: View {
     @State private var systemStatusRefreshCount = 0
     @State private var previewVoiceEnabled = false
     @State private var containerWidth: CGFloat = 0
+    @State private var ambientPreview = false
     @StateObject private var dashboardChrome = DashboardChromeState()
     @StateObject private var deviceFocusState = DeviceFocusState()
     @StateObject private var notificationTray = NotificationTrayStore()
@@ -445,6 +446,7 @@ struct AppShellView: View {
                 syncNavigationPresentation(for: newWidth)
             }
         }
+        .modifier(AmbientHost(eligible: showsDashboardChrome && !dashboardChrome.isEditing && !(usesSidebarDrawer && isCompactSidebarVisible), sandbox: previewMode, preview: $ambientPreview))
         .tint(HBPalette.accentBlue)
         .onAppear {
             syncSelectionWithVisibleSections()
@@ -625,6 +627,7 @@ struct AppShellView: View {
                 dashboardTopBarControls(compact: true)
                 voiceToggleButton(compact: true)
                 HBThemeToggleMenu()
+                if UIDevice.current.userInterfaceIdiom == .pad { AmbientMenu(preview: $ambientPreview, dashboard: showsDashboardChrome) }
                 notificationBellButton
                 chromeIconButton(systemImage: "gearshape") {
                     selection = .settings
@@ -664,6 +667,7 @@ struct AppShellView: View {
             dashboardTopBarControls(compact: useCondensedChromeControls)
             voiceToggleButton(compact: useCondensedChromeControls)
             HBThemeToggleMenu()
+            if UIDevice.current.userInterfaceIdiom == .pad { AmbientMenu(preview: $ambientPreview, dashboard: showsDashboardChrome) }
             notificationBellButton
             chromeIconButton(systemImage: "gearshape") {
                 selection = .settings
@@ -695,6 +699,7 @@ struct AppShellView: View {
                     resourceUtilizationStrip
                 }
                 dashboardTopBarControls(compact: true)
+                if UIDevice.current.userInterfaceIdiom == .pad { AmbientMenu(preview: $ambientPreview, dashboard: showsDashboardChrome) }
                 notificationBellButton
                     chromeOverflowMenu
             }
@@ -720,6 +725,7 @@ struct AppShellView: View {
                         dashboardChrome.send(.toggleEditing)
                     }
                 }
+                if UIDevice.current.userInterfaceIdiom == .pad { AmbientMenu(preview: $ambientPreview, dashboard: showsDashboardChrome) }
                 notificationBellButton
                 chromeOverflowMenu
             }
@@ -742,6 +748,7 @@ struct AppShellView: View {
                     dashboardChrome.send(.toggleEditing)
                 }
             }
+            if UIDevice.current.userInterfaceIdiom == .pad { AmbientMenu(preview: $ambientPreview, dashboard: showsDashboardChrome) }
             notificationBellButton
             chromeOverflowMenu
         }
