@@ -72,3 +72,36 @@ final class AmbientModeTests: XCTestCase {
         }
     }
 }
+
+extension AmbientModeTests {
+    func testEarthSecurityStatus() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        let app = XCUIApplication()
+        for (fixture, expected) in [("armedAway", "Armed Away"), ("triggered", "Alarm"),
+                                    ("offline", "Unavailable"), ("unrecognized", "Unknown"),
+                                    ("armedStay", "Armed Stay"), ("arming", "Arming"),
+                                    ("disarming", "Disarming"), ("expiring", "Disarmed")] {
+            device.orientation = fixture == "triggered" ? .portrait : .landscapeLeft
+            app.launchArguments = ["-ui-preview", "-ui-preview-section", "dashboard",
+                                   "-ui-preview-dashboard-focus", "ipad-overview", "-ui-preview-weather-source", "tempest",
+                                   "-ui-preview-security-state", fixture, "-ambient.timeout", "2",
+                                   "-ambient.scene", "Living Earth", "-ambient.activity", "NO"]
+            app.launch()
+            let badge = app.descendants(matching: .any)["earth-security-status"].firstMatch
+            XCTAssertTrue(badge.waitForExistence(timeout: 15))
+            sleep(1) // Wait for the ambient crossfade before capturing the overlay.
+            XCTAssertEqual(badge.label, "Security, " + expected)
+            XCTAssertTrue(app.frame.contains(badge.frame))
+            XCTAssertGreaterThan(badge.frame.height, 60)
+            if fixture == "expiring" {
+                XCTAssertTrue(badge.wait(for: \.label, toEqual: "Security, Stale", timeout: 14))
+            }
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = fixture
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+}
